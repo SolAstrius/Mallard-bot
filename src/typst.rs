@@ -128,23 +128,10 @@ impl Default for RenderOpts {
 
 #[derive(Debug)]
 pub enum RenderError {
-    TooLong {
-        len: usize,
-        max: usize,
-    },
-    TooLargeDimensions {
-        width: u32,
-        height: u32,
-        max: u32,
-    },
-    TooLargeBytes {
-        bytes: usize,
-        max: usize,
-    },
-    TooManyPages {
-        count: usize,
-        max: usize,
-    },
+    TooLong { len: usize, max: usize },
+    TooLargeDimensions { width: u32, height: u32, max: u32 },
+    TooLargeBytes { bytes: usize, max: usize },
+    TooManyPages { count: usize, max: usize },
     Timeout,
     Compile(String),
     Spawn(std::io::Error),
@@ -372,7 +359,9 @@ mod tests {
             max_pages: 2,
             ..Default::default()
         };
-        let err = compile_doc(&doc(src), &opts).await.expect_err("should fail");
+        let err = compile_doc(&doc(src), &opts)
+            .await
+            .expect_err("should fail");
         assert!(matches!(err, RenderError::TooManyPages { .. }));
     }
 

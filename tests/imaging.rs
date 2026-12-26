@@ -123,10 +123,22 @@ fn image_to_sticker_circle_non_square_source_silhouette_is_round() {
     // four cardinal axes. An oval mask would have transparent top/bottom here.
     let r = 240;
     let c = 256;
-    assert!(out.get_pixel(c, c - r)[3] > 200, "top edge should be inside");
-    assert!(out.get_pixel(c, c + r)[3] > 200, "bottom edge should be inside");
-    assert!(out.get_pixel(c - r, c)[3] > 200, "left edge should be inside");
-    assert!(out.get_pixel(c + r, c)[3] > 200, "right edge should be inside");
+    assert!(
+        out.get_pixel(c, c - r)[3] > 200,
+        "top edge should be inside"
+    );
+    assert!(
+        out.get_pixel(c, c + r)[3] > 200,
+        "bottom edge should be inside"
+    );
+    assert!(
+        out.get_pixel(c - r, c)[3] > 200,
+        "left edge should be inside"
+    );
+    assert!(
+        out.get_pixel(c + r, c)[3] > 200,
+        "right edge should be inside"
+    );
     assert_eq!(out.get_pixel(0, 0)[3], 0);
 }
 

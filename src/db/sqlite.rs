@@ -4,7 +4,7 @@ use std::sync::Arc;
 use rusqlite::Connection;
 use tokio::sync::Mutex;
 
-use super::{ChabaniRow, NixPkgRow, NixOptRow, DbError};
+use super::{ChabaniRow, DbError, MusicLinkRecord, NixOptRow, NixPkgRow};
 
 type DbResult<T> = std::result::Result<T, DbError>;
 
@@ -178,6 +178,24 @@ CREATE TABLE IF NOT EXISTS user_membership (
 CREATE INDEX IF NOT EXISTS idx_user_membership_user
     ON user_membership(user_id);
 
+CREATE TABLE IF NOT EXISTS music_links (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id          INTEGER NOT NULL,
+    message_id       INTEGER NOT NULL,
+    user_id          INTEGER,
+    source_url       TEXT    NOT NULL,
+    source_host      TEXT    NOT NULL,
+    service          TEXT    NOT NULL,
+    songlink_url     TEXT,
+    entity_unique_id TEXT,
+    status           TEXT    NOT NULL,
+    error            TEXT,
+    created_at       INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_music_links_chat_created
+    ON music_links(chat_id, created_at DESC);
+
 -- Legacy per-user opt-in for the original gossip prototype. No longer read
 -- or written; replaced by per-chat `cha_chat_settings.tea_aware`. Kept so
 -- deployed databases stay loadable.
@@ -197,6 +215,7 @@ impl SqliteDb {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.execute_batch(SCHEMA)?;
         migrate_chat_features_to_typed(&conn)?;
+        conn.execute_batch(super::RENAME_TRIGGER_FLAGS)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -417,11 +436,7 @@ impl SqliteDb {
         .map_err(|e| DbError::Other(e.to_string()))?
     }
 
-    pub async fn search_nix_packages(
-        &self,
-        query: &str,
-        limit: i64,
-    ) -> DbResult<Vec<NixPkgRow>> {
+    pub async fn search_nix_packages(&self, query: &str, limit: i64) -> DbResult<Vec<NixPkgRow>> {
         let conn = self.conn.clone();
         let q = fts_phrase(query);
         let raw = query.trim().to_string();
@@ -453,11 +468,7 @@ impl SqliteDb {
         .map_err(|e| DbError::Other(e.to_string()))?
     }
 
-    pub async fn search_nix_options(
-        &self,
-        query: &str,
-        limit: i64,
-    ) -> DbResult<Vec<NixOptRow>> {
+    pub async fn search_nix_options(&self, query: &str, limit: i64) -> DbResult<Vec<NixOptRow>> {
         let conn = self.conn.clone();
         let q = fts_phrase(query);
         tokio::task::spawn_blocking(move || {
@@ -488,11 +499,7 @@ impl SqliteDb {
     /// Lookup packages that provide `binary` as their mainProgram, falling
     /// back to attr_name / pname matches (covers the common "binary == package
     /// name" case).
-    pub async fn search_nix_programs(
-        &self,
-        binary: &str,
-        limit: i64,
-    ) -> DbResult<Vec<NixPkgRow>> {
+    pub async fn search_nix_programs(&self, binary: &str, limit: i64) -> DbResult<Vec<NixPkgRow>> {
         let conn = self.conn.clone();
         let b = binary.to_string();
         tokio::task::spawn_blocking(move || {
@@ -526,8 +533,8 @@ impl SqliteDb {
         let doc_hash = doc_hash.to_string();
         tokio::task::spawn_blocking(move || {
             let conn = conn.blocking_lock();
-            let mut stmt = conn
-                .prepare("SELECT file_ids_json FROM render_cache WHERE doc_hash = ?1")?;
+            let mut stmt =
+                conn.prepare("SELECT file_ids_json FROM render_cache WHERE doc_hash = ?1")?;
             let mut rows = stmt.query(rusqlite::params![doc_hash])?;
             let Some(row) = rows.next()? else {
                 return Ok(None);
@@ -549,11 +556,7 @@ impl SqliteDb {
         .map_err(|e| DbError::Other(e.to_string()))?
     }
 
-    pub async fn render_cache_put(
-        &self,
-        doc_hash: &str,
-        file_ids: &[String],
-    ) -> DbResult<()> {
+    pub async fn render_cache_put(&self, doc_hash: &str, file_ids: &[String]) -> DbResult<()> {
         let conn = self.conn.clone();
         let doc_hash = doc_hash.to_string();
         let json = serde_json::to_string(file_ids).unwrap_or_else(|_| "[]".to_string());
@@ -622,12 +625,7 @@ impl SqliteDb {
 
     // ---------- per-chat feature toggles ----------
 
-    pub async fn feature_set(
-        &self,
-        chat_id: i64,
-        feature: &str,
-        value: &str,
-    ) -> DbResult<()> {
+    pub async fn feature_set(&self, chat_id: i64, feature: &str, value: &str) -> DbResult<()> {
         let conn = self.conn.clone();
         let feature = feature.to_string();
         let value = value.to_string();
@@ -647,10 +645,7 @@ impl SqliteDb {
     /// All rules (pattern, value) for a chat. Used by the hierarchical
     /// resolver in [`crate::features`]. Values are strings; the registry
     /// declares the type and the resolver parses on read.
-    pub async fn feature_rules_for_chat(
-        &self,
-        chat_id: i64,
-    ) -> DbResult<Vec<(String, String)>> {
+    pub async fn feature_rules_for_chat(&self, chat_id: i64) -> DbResult<Vec<(String, String)>> {
         let conn = self.conn.clone();
         tokio::task::spawn_blocking(move || {
             let conn = conn.blocking_lock();
@@ -675,11 +670,7 @@ impl SqliteDb {
     /// Delete every rule whose pattern starts with `<prefix>.`, plus an
     /// exact match on `<prefix>` itself. Backs `/feature <prefix>.** reset`.
     /// Returns the number of rows removed.
-    pub async fn feature_clear_prefix(
-        &self,
-        chat_id: i64,
-        prefix: &str,
-    ) -> DbResult<usize> {
+    pub async fn feature_clear_prefix(&self, chat_id: i64, prefix: &str) -> DbResult<usize> {
         let conn = self.conn.clone();
         let exact = prefix.to_string();
         let like = format!("{prefix}.%");
@@ -704,6 +695,35 @@ impl SqliteDb {
             conn.execute(
                 "DELETE FROM chat_features WHERE chat_id = ?1 AND feature = ?2",
                 rusqlite::params![chat_id, feature],
+            )?;
+            Ok::<_, DbError>(())
+        })
+        .await
+        .map_err(|e| DbError::Other(e.to_string()))?
+    }
+
+    pub async fn insert_music_link(&self, record: MusicLinkRecord) -> DbResult<()> {
+        let conn = self.conn.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = conn.blocking_lock();
+            conn.execute(
+                "INSERT INTO music_links
+                 (chat_id, message_id, user_id, source_url, source_host, service,
+                  songlink_url, entity_unique_id, status, error, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                rusqlite::params![
+                    record.chat_id,
+                    record.message_id,
+                    record.user_id,
+                    record.source_url,
+                    record.source_host,
+                    record.service,
+                    record.songlink_url,
+                    record.entity_unique_id,
+                    record.status,
+                    record.error,
+                    record.created_at,
+                ],
             )?;
             Ok::<_, DbError>(())
         })

@@ -10,6 +10,7 @@ use teloxide::utils::command::BotCommands as _;
 
 use mallard_bot::bot::{build_dispatcher, BotConfig, Command};
 use mallard_bot::db::Db;
+use mallard_bot::music_links::{http_client as music_link_client, SonglinkConfig};
 use mallard_bot::nixsearch;
 use mallard_bot::sessions::{new_store, spawn_reaper};
 use mallard_bot::stickerpack::StickerPack;
@@ -37,7 +38,9 @@ async fn main() -> anyhow::Result<()> {
                 log::info!("using custom Bot API at {url}");
                 bot = bot.set_api_url(url);
             }
-            Err(e) => log::warn!("TG_API_URL set but unparseable ({e}); using default api.telegram.org"),
+            Err(e) => {
+                log::warn!("TG_API_URL set but unparseable ({e}); using default api.telegram.org")
+            }
         }
     }
 
@@ -121,6 +124,8 @@ async fn main() -> anyhow::Result<()> {
         chabani,
         bot_username: bot_username.clone(),
         download_max_bytes,
+        music_link_client: music_link_client(),
+        songlink: SonglinkConfig::from_env(),
     };
 
     build_dispatcher(bot, mallard, config).dispatch().await;

@@ -113,11 +113,8 @@ fn parallel_timeout(rules: &[(String, String)]) -> Duration {
 /// DNSSEC machinery; we leave it off for plain lookups and turn it on
 /// for `/dns sec`.
 fn build_resolver_for_ip(ip: IpAddr, validate: bool) -> Result<TokioResolver, String> {
-    let config = ResolverConfig::from_parts(
-        None,
-        Vec::new(),
-        vec![NameServerConfig::udp_and_tcp(ip)],
-    );
+    let config =
+        ResolverConfig::from_parts(None, Vec::new(), vec![NameServerConfig::udp_and_tcp(ip)]);
     let mut builder = Resolver::builder_with_config(config, TokioRuntimeProvider::default());
     {
         let opts = builder.options_mut();
@@ -192,12 +189,7 @@ fn format_dnssec_rdata(d: &hickory_proto::dnssec::rdata::DNSSECRData) -> String 
             let i = s.input();
             format!(
                 "RRSIG {} alg={:?} labels={} ttl={} kt={} signer={}",
-                i.type_covered,
-                i.algorithm,
-                i.num_labels,
-                i.original_ttl,
-                i.key_tag,
-                i.signer_name
+                i.type_covered, i.algorithm, i.num_labels, i.original_ttl, i.key_tag, i.signer_name
             )
         }
         D::DNSKEY(k) => format!(
@@ -275,7 +267,11 @@ pub async fn query_at(
     let rtt = start.elapsed();
     match res {
         Ok(lookup) => {
-            let rows: Vec<Row> = lookup.answers().iter().filter_map(Row::from_record).collect();
+            let rows: Vec<Row> = lookup
+                .answers()
+                .iter()
+                .filter_map(Row::from_record)
+                .collect();
             QueryResult {
                 rows,
                 rtt,
@@ -318,10 +314,6 @@ pub async fn resolve_upstream_arg(arg: &str) -> Result<IpAddr, String> {
     res.rows
         .into_iter()
         .find_map(|r| r.value.parse::<Ipv4Addr>().ok().map(IpAddr::V4))
-        .or_else(|| {
-            // try v6 fallback
-            None::<IpAddr>
-        })
         .ok_or_else(|| format!("не нашла резолвер {arg:?}"))
 }
 
@@ -443,10 +435,10 @@ fn format_single_lookup(
     q: &QueryResult,
     rules: &[(String, String)],
 ) -> String {
-    let show_ttl = features::parse_bool(&features::resolve(rules, "dns.show_ttl").0)
-        .unwrap_or(true);
-    let show_rtt = features::parse_bool(&features::resolve(rules, "dns.show_rtt").0)
-        .unwrap_or(true);
+    let show_ttl =
+        features::parse_bool(&features::resolve(rules, "dns.show_ttl").0).unwrap_or(true);
+    let show_rtt =
+        features::parse_bool(&features::resolve(rules, "dns.show_rtt").0).unwrap_or(true);
     let mut out = format!(
         "; {} {} @{} ({})\n",
         name, rtype, upstream_label, upstream_ip
@@ -553,8 +545,8 @@ async fn cmd_prop(tokens: &[&str], rules: &[(String, String)]) -> String {
     }
 
     let unanimous = cohort_keys.len() == 1;
-    let show_rtt = features::parse_bool(&features::resolve(rules, "dns.show_rtt").0)
-        .unwrap_or(true);
+    let show_rtt =
+        features::parse_bool(&features::resolve(rules, "dns.show_rtt").0).unwrap_or(true);
 
     let mut out = format!("; {} {} — пропагация\n", name, rtype);
     if unanimous {
@@ -576,10 +568,7 @@ async fn cmd_prop(tokens: &[&str], rules: &[(String, String)]) -> String {
             2..=4 if !(12..=14).contains(&(n % 100)) => "группы",
             _ => "групп",
         };
-        out.push_str(&format!(
-            "; {n} {word} ответов: {} ⚠️\n",
-            summary.join(" ")
-        ));
+        out.push_str(&format!("; {n} {word} ответов: {} ⚠️\n", summary.join(" ")));
     }
 
     for (i, (label, ip, q)) in results.iter().enumerate() {
@@ -1080,9 +1069,13 @@ fn spf_expand<'a>(
             } else if let Some(rest) = t.strip_prefix("redirect=") {
                 *lookups += 1;
                 spf_expand(rest, upstream, timeout, visited, lookups, tree, depth + 1).await;
-            } else if t == "a" || t.starts_with("a:") || t == "mx" || t.starts_with("mx:") {
-                *lookups += 1;
-            } else if t.starts_with("exists:") || t.starts_with("ptr") {
+            } else if t == "a"
+                || t.starts_with("a:")
+                || t == "mx"
+                || t.starts_with("mx:")
+                || t.starts_with("exists:")
+                || t.starts_with("ptr")
+            {
                 *lookups += 1;
             }
         }
@@ -1432,8 +1425,16 @@ async fn cmd_mta(tokens: &[&str], rules: &[(String, String)]) -> String {
             let parsed = parse_mta_sts_policy(&body);
             out.push_str(&format!("✅ {status}, {} байт политики\n", body.len()));
             // Headline: extract version + mode for the eye.
-            let version = parsed.iter().find(|(k, _)| k == "version").map(|(_, v)| v.as_str()).unwrap_or("?");
-            let mode = parsed.iter().find(|(k, _)| k == "mode").map(|(_, v)| v.as_str()).unwrap_or("?");
+            let version = parsed
+                .iter()
+                .find(|(k, _)| k == "version")
+                .map(|(_, v)| v.as_str())
+                .unwrap_or("?");
+            let mode = parsed
+                .iter()
+                .find(|(k, _)| k == "mode")
+                .map(|(_, v)| v.as_str())
+                .unwrap_or("?");
             let mode_badge = match mode {
                 "enforce" => "✅",
                 "testing" => "⚠️",
@@ -1443,7 +1444,7 @@ async fn cmd_mta(tokens: &[&str], rules: &[(String, String)]) -> String {
             out.push_str(&format!("  version: {version}\n"));
             out.push_str(&format!("  mode:    {mode_badge} {mode}\n"));
             if version != "STSv1" {
-                out.push_str(&format!("  ⚠️ неизвестная версия (RFC 8461 ждёт STSv1)\n"));
+                out.push_str("  ⚠️ неизвестная версия (RFC 8461 ждёт STSv1)\n");
             }
             for (k, v) in &parsed {
                 if k == "version" || k == "mode" {
@@ -1526,9 +1527,7 @@ async fn cmd_caa(tokens: &[&str], rules: &[(String, String)]) -> String {
     // Probe every suffix in parallel. CAA inherits from parents, so the
     // first non-empty answer walking from the name toward the apex wins.
     let labels: Vec<&str> = name.trim_end_matches('.').split('.').collect();
-    let probes: Vec<String> = (0..labels.len())
-        .map(|i| labels[i..].join("."))
-        .collect();
+    let probes: Vec<String> = (0..labels.len()).map(|i| labels[i..].join(".")).collect();
     let futs = probes.iter().map(|p| {
         let p = p.clone();
         async move {

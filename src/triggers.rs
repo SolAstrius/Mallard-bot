@@ -166,8 +166,9 @@ pub fn parse(toml_str: &str) -> Result<TriggerPack, String> {
     for (name, raw_grp) in &raw.group {
         validate_segment(name)?;
         let default_mode = match raw_grp.default_mode.as_deref() {
-            Some(s) => MatchMode::parse(s)
-                .ok_or_else(|| format!("group {name}: unknown mode {s:?}"))?,
+            Some(s) => {
+                MatchMode::parse(s).ok_or_else(|| format!("group {name}: unknown mode {s:?}"))?
+            }
             None => MatchMode::Contains,
         };
         let default_rate = raw_grp.default_rate.unwrap_or(1);
@@ -406,11 +407,7 @@ pub struct TriggerHit {
 /// Keyword triggers take priority over any-match (random) triggers: if any
 /// keyword trigger survives all gates, only those are considered; otherwise
 /// any-match triggers compete.
-pub fn scan(
-    pack: &TriggerPack,
-    rules: &[(String, String)],
-    ctx: &MsgCtx,
-) -> Option<TriggerHit> {
+pub fn scan(pack: &TriggerPack, rules: &[(String, String)], ctx: &MsgCtx) -> Option<TriggerHit> {
     let now = Local::now();
     let hour = now.hour() as u8;
     let weekday = now.weekday();
@@ -433,11 +430,7 @@ pub fn scan(
             continue;
         }
         // exclude
-        if trig
-            .exclude
-            .iter()
-            .any(|e| ctx.upper.contains(e.as_str()))
-        {
+        if trig.exclude.iter().any(|e| ctx.upper.contains(e.as_str())) {
             continue;
         }
         // match (keyword vs any-match)
@@ -478,10 +471,7 @@ pub fn scan(
             }
         }
         // rate
-        let rate_path = format!(
-            "ambient.triggers.{}.{}.rate",
-            trig.group, trig.leaf
-        );
+        let rate_path = format!("ambient.triggers.{}.{}.rate", trig.group, trig.leaf);
         let rate = flag_int(rules, &rate_path, trig.rate);
         if rate == 0 {
             continue;
@@ -547,13 +537,7 @@ fn rhai_engine() -> Engine {
     e
 }
 
-fn eval_where(
-    engine: &Engine,
-    ast: &AST,
-    ctx: &MsgCtx,
-    hour: u8,
-    weekday: Weekday,
-) -> bool {
+fn eval_where(engine: &Engine, ast: &AST, ctx: &MsgCtx, hour: u8, weekday: Weekday) -> bool {
     let mut scope = Scope::new();
     scope.push_constant("text", ctx.text.to_string());
     scope.push_constant("chat_id", ctx.chat_id);
@@ -585,7 +569,13 @@ pub fn on_disk_path() -> std::path::PathBuf {
 
 /// Snapshot of the live pack.
 pub fn current() -> Arc<TriggerPack> {
-    Arc::clone(&REGISTRY.get().expect("triggers not initialized").read().unwrap())
+    Arc::clone(
+        &REGISTRY
+            .get()
+            .expect("triggers not initialized")
+            .read()
+            .unwrap(),
+    )
 }
 
 /// Initialise the registry. Prefers `$MALLARD_TRIGGERS_PATH` if readable;
@@ -602,15 +592,22 @@ pub fn init() {
 fn load_initial() -> Result<TriggerPack, String> {
     let path = on_disk_path();
     if path.exists() {
-        let s = std::fs::read_to_string(&path)
-            .map_err(|e| format!("read {}: {e}", path.display()))?;
+        let s =
+            std::fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
         match parse(&s) {
             Ok(p) => {
-                log::info!("triggers: loaded {} ({} triggers)", path.display(), p.triggers.len());
+                log::info!(
+                    "triggers: loaded {} ({} triggers)",
+                    path.display(),
+                    p.triggers.len()
+                );
                 return Ok(p);
             }
             Err(e) => {
-                log::warn!("triggers: {} invalid ({e}); falling back to built-in", path.display());
+                log::warn!(
+                    "triggers: {} invalid ({e}); falling back to built-in",
+                    path.display()
+                );
             }
         }
     }
@@ -625,7 +622,9 @@ pub fn swap_from_str(toml_str: &str) -> Result<usize, String> {
     let n = pack.triggers.len();
     let arc = Arc::new(pack);
     publish_features(&arc);
-    let cell = REGISTRY.get().ok_or_else(|| "registry not initialized".to_string())?;
+    let cell = REGISTRY
+        .get()
+        .ok_or_else(|| "registry not initialized".to_string())?;
     *cell.write().unwrap() = arc;
     Ok(n)
 }

@@ -1,7 +1,7 @@
 //! Hierarchical, pattern-matched per-chat feature flags — now typed.
 //!
 //! Each flag has a dotted path (`nix.npkg`, `util.theme.dark`,
-//! `ambient.keywords.memes.mode`) and a registered [`TypeSpec`]: `Bool`,
+//! `ambient.triggers.memes.mode`) and a registered [`TypeSpec`]: `Bool`,
 //! `Int { min, max }`, or `Enum(&[..])`. Storage is a single TEXT column per
 //! rule; the registry tells callers how to interpret it.
 //!
@@ -9,7 +9,7 @@
 //! pattern (`util.*`, `util.time.*`, `*`). Resolution picks the rule with the
 //! longest literal prefix; if the stored value doesn't parse as the leaf's
 //! type, that rule is treated as missing and resolution falls back to the
-//! in-code default. (This lets a wildcard like `ambient.keywords.memes.* off`
+//! in-code default. (This lets a wildcard like `ambient.triggers.memes.* off`
 //! cleanly skip a sibling `…mode` enum leaf without erroring.)
 //!
 //! Writes via `/feature` accept the same exact/wildcard forms plus two
@@ -30,10 +30,8 @@ static DYNAMIC: RwLock<Vec<&'static FeatureDef>> = RwLock::new(Vec::new());
 /// Replace the dynamic-feature list. Called by `triggers::publish_features`
 /// after a successful pack load/swap.
 pub fn set_dynamic(defs: Vec<FeatureDef>) {
-    let leaked: Vec<&'static FeatureDef> = defs
-        .into_iter()
-        .map(|d| &*Box::leak(Box::new(d)))
-        .collect();
+    let leaked: Vec<&'static FeatureDef> =
+        defs.into_iter().map(|d| &*Box::leak(Box::new(d))).collect();
     *DYNAMIC.write().unwrap() = leaked;
 }
 
@@ -115,6 +113,7 @@ pub const FEATURES: &[FeatureDef] = &[
     FeatureDef { path: "ambient.typst.fenced", default: "off", ty: TypeSpec::Bool },
     FeatureDef { path: "ambient.latex.fenced", default: "off", ty: TypeSpec::Bool },
     FeatureDef { path: "ambient.math.dollar",  default: "off", ty: TypeSpec::Bool },
+    FeatureDef { path: "ambient.music_links",  default: "on",  ty: TypeSpec::Bool },
 
     // ---- ambient: scream ----
     // Keyword + random triggers are auto-registered from triggers.toml under
@@ -217,9 +216,8 @@ pub fn resolve<'a>(rules: &'a [(String, String)], flag: &str) -> (String, Option
 /// — never block a command on a flag-lookup failure.
 pub async fn is_enabled(db: &Db, chat: i64, flag: &str) -> bool {
     match db.feature_rules_for_chat(chat).await {
-        Ok(rules) => parse_bool(&resolve(&rules, flag).0).unwrap_or_else(|| {
-            parse_bool(default_of(flag)).unwrap_or(true)
-        }),
+        Ok(rules) => parse_bool(&resolve(&rules, flag).0)
+            .unwrap_or_else(|| parse_bool(default_of(flag)).unwrap_or(true)),
         Err(e) => {
             log::warn!("feature_rules_for_chat({chat}): {e} — defaulting {flag}");
             parse_bool(default_of(flag)).unwrap_or(true)
@@ -460,10 +458,7 @@ mod tests {
     fn resolve_skips_type_mismatched_wildcard() {
         crate::triggers::init();
         // bool-y wildcard rule shadows a sibling enum leaf? It must not.
-        let rules = vec![(
-            "ambient.triggers.memes.*".to_string(),
-            "off".to_string(),
-        )];
+        let rules = vec![("ambient.triggers.memes.*".to_string(), "off".to_string())];
         // memes.mode is enum; "off" isn't a valid mode → falls back to default.
         let (v, by) = resolve(&rules, "ambient.triggers.memes.mode");
         assert_eq!(v, "equals");
@@ -483,7 +478,10 @@ mod tests {
     #[test]
     fn write_intent_parses() {
         assert!(matches!(WriteIntent::parse("on"), WriteIntent::Bool(true)));
-        assert!(matches!(WriteIntent::parse("off"), WriteIntent::Bool(false)));
+        assert!(matches!(
+            WriteIntent::parse("off"),
+            WriteIntent::Bool(false)
+        ));
         assert!(matches!(WriteIntent::parse("reset"), WriteIntent::Reset));
         match WriteIntent::parse("endswith") {
             WriteIntent::Literal(s) => assert_eq!(s, "endswith"),
@@ -498,7 +496,9 @@ mod tests {
             WriteIntent::Bool(true).stored_for(bool_def).as_deref(),
             Some("on")
         );
-        assert!(WriteIntent::Literal("endswith".into()).stored_for(bool_def).is_none());
+        assert!(WriteIntent::Literal("endswith".into())
+            .stored_for(bool_def)
+            .is_none());
 
         crate::triggers::init();
         let mode_def = def_of("ambient.triggers.memes.mode").unwrap();

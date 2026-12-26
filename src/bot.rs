@@ -10,19 +10,20 @@ use teloxide::types::{
     InputMessageContentText, MediaKind, MessageKind, MessageOrigin, ParseMode, ReplyParameters,
     StickerFormat, UserId,
 };
-use teloxide::utils::command::BotCommands;
 use tokio::sync::Mutex;
 
 use crate::arguments::{parse_photo_arguments, parse_video_arguments, PhotoQuoteArguments};
+pub use crate::command::Command;
 use crate::content::random_emoji;
 use crate::exceptions::{ProcessingError, ProcessingErrorKind};
 use crate::imaging::{image_to_emoji, image_to_sticker, FilePreprocessType};
 use crate::mallard::{self, Mallard};
 use crate::mask::Mask;
-use crate::triggers;
+use crate::music_links::{self, SonglinkConfig};
 use crate::quote::render_quote;
 use crate::responses::ResponseType;
 use crate::stickerpack::{PackKind, StickerPack};
+use crate::triggers;
 use crate::video::{video_to_emoji, video_to_sticker, VideoPreprocess};
 
 pub type SharedMallard = Arc<Mutex<Mallard>>;
@@ -38,75 +39,8 @@ pub struct BotConfig {
     /// hosted api.telegram.org; up to 2 GB when pointing at a
     /// self-hosted Bot API server via `TG_API_URL`.
     pub download_max_bytes: u32,
-}
-
-#[derive(BotCommands, Clone)]
-#[command(rename_rule = "lowercase")]
-pub enum Command {
-    #[command(description = "/help [команда] — справка (общая или по конкретной команде)")]
-    Help(String),
-    #[command(description = "сделать стикер из ответа (картинка/гифка/видео/текст)")]
-    Snap(String),
-    #[command(description = "сделать анимированный стикер из ответа (видео/гифка/кружок)")]
-    Qva(String),
-    #[command(hide)]
-    Qwa(String),
-    #[command(description = "конвертировать стикер в формат кастомного эмодзи")]
-    Emoji,
-    #[command(description = "узнать file_id стикера в ответе")]
-    Id,
-    #[command(hide)]
-    Voice(String),
-    #[command(hide)]
-    Import(String),
-    #[command(description = "бросить кубик: /roll, /roll 20, /roll 2d6")]
-    Roll(String),
-    #[command(description = "выбрать одно из перечисленного через запятую")]
-    Pick(String),
-    #[command(description = "гороскоп на сегодня для одной из зверушек")]
-    Horoscope,
-    #[command(description = "чабань: /cha [название], /cha join, /cha here, /cha leave — кряква присматривает за чаем")]
-    Cha(String),
-    #[command(description = "следующая заварка за твоей чабанью")]
-    Sip,
-    #[command(description = "поиск пакета в nixpkgs: /npkg ripgrep")]
-    Npkg(String),
-    #[command(description = "поиск опции NixOS: /nopt services.tailscale")]
-    Nopt(String),
-    #[command(description = "какой пакет даёт эту команду: /nixwhere mtr")]
-    Nixwhere(String),
-    #[command(description = "ревизия канала: /nchan [nixos-unstable]")]
-    Nchan(String),
-    #[command(description = "найти flake в реестре: /nflake nixpkgs")]
-    Nflake(String),
-    #[command(description = "флаги в чате: /feature, /feature <шаблон> on|off|reset (для админов)")]
-    Feature(String),
-    #[command(description = "отрендерить typst: /typst x^2 + 1 (или в ответ на сообщение)")]
-    Typst(String),
-    #[command(description = "отрендерить latex: /latex \\frac{1}{2} (или в ответ на сообщение)")]
-    Latex(String),
-    #[command(hide)]
-    Tex(String),
-    #[command(description = "/math <код> — кряква сама поймёт, typst это или latex")]
-    Math(String),
-    #[command(description = "включить/выключить расширенный inline-режим (только в личке)")]
-    Inline,
-    #[command(description = "посчитать: /calc 1/3 + 1/3 + 1/3, /calc 60 mph in m/s, /calc 2^256")]
-    Calc(String),
-    #[command(description = "символьные штуки: /sym diff(sin(x), x), /sym solve(x^2-4, x), /sym series(sin(x), x, 0, 7)")]
-    Sym(String),
-    #[command(description = "нарисовать график: /plot sin(x), 0, 2*pi")]
-    Plot(String),
-    #[command(description = "DNS-тулчейн: /dns <name>, /dns prop, /dns mx, /dns dmarc, /dns help")]
-    Dns(String),
-    #[command(description = "анализ файла в ответ: /file (magic + sha256 + binwalk-сводка)")]
-    File,
-    #[command(description = "полный binwalk на файл в ответ: /binwalk")]
-    Binwalk,
-    #[command(description = "EXIF / метаданные файла в ответ: /exif")]
-    Exif,
-    #[command(hide)]
-    Reload,
+    pub music_link_client: reqwest::Client,
+    pub songlink: SonglinkConfig,
 }
 
 const HELP_OVERVIEW: &str = "Кряква умеет превращать кружочки, гифки, видео и картинки в стикеры.\n\
@@ -224,12 +158,14 @@ const HELP_LATEX: &str = "/latex (и /tex) — отрендерить latex-ма
 Поддерживается основной набор математических команд: \\frac, \\sum, \\int, \\sqrt, \\alpha, \\begin{matrix}…\\end{matrix} и так далее. TikZ, кастомные \\newcommand и полноценные документы — это к /typst.\n\
 кря-кря.";
 
-const HELP_MATH: &str = "/math <код> — кряква сама смотрит на источник и решает, typst это или latex.\n\
+const HELP_MATH: &str =
+    "/math <код> — кряква сама смотрит на источник и решает, typst это или latex.\n\
 Эвристика простая: если в коде есть \\<буквы> (например \\frac) — это latex, иначе typst.\n\
 Если автоопределение промахнулось, используйте явные /typst или /latex.\n\
 кря-кря.";
 
-const HELP_CALC: &str = "/calc <выражение> — посчитать. Под капотом fend-core, точная арифметика и куча единиц.\n\
+const HELP_CALC: &str =
+    "/calc <выражение> — посчитать. Под капотом fend-core, точная арифметика и куча единиц.\n\
 Что умеет:\n\
 * арифметика без округлений: /calc 1/3 + 1/3 + 1/3 → 1\n\
 * большие числа: /calc 100! или /calc 2^256\n\
@@ -280,7 +216,8 @@ const HELP_SYM: &str = "/sym <выражение> — символьные оп�
 Для численных вычислений см. /calc — там точная арифметика, единицы измерения и даты.\n\
 кря-кря.";
 
-const HELP_INLINE: &str = "/inline — переключить расширенный inline-режим (только в личке у кряквы).\n\
+const HELP_INLINE: &str =
+    "/inline — переключить расширенный inline-режим (только в личке у кряквы).\n\
 По умолчанию инлайн (@<бот> ...) возвращает только зверушку дня — это легаси и оно не меняется.\n\
 После включения в инлайне доступны:\n\
 * @<бот> roll 2d6 — кубики\n\
@@ -298,21 +235,21 @@ const HELP_INLINE: &str = "/inline — переключить расширенн
 кря-кря.";
 
 const HELP_FEATURE: &str = "/feature — управление флагами команд в этом чате.\n\
-Имена флагов — это пути с точками (`fun.roll`, `nix.npkg`, `ambient.keywords.memes.mode`).\n\
+Имена флагов — это пути с точками (`fun.roll`, `nix.npkg`, `ambient.triggers.memes.mode`).\n\
 У каждого флага свой тип: bool (on/off), enum (одно из нескольких значений), int.\n\
 Просмотр:\n\
 * /feature — все флаги и активные правила.\n\
 * /feature nix — состояние всего поддерева nix.\n\
-* /feature ambient.keywords.memes — все мемные триггеры и режим.\n\
+* /feature ambient.triggers.memes — все мемные триггеры и режим.\n\
 Изменение (только для админов чата):\n\
 * /feature nix.* on — включить всё под nix (bool).\n\
 * /feature nix.npkg off — выключить конкретный флаг.\n\
-* /feature ambient.keywords.memes.mode endswith — задать режим сопоставления.\n\
+* /feature ambient.triggers.memes.mode endswith — задать режим сопоставления.\n\
   доступные режимы: contains, startswith, endswith, equals, word.\n\
-* /feature ambient.keywords.memes.* off — выключить весь мемный набор разом.\n\
+* /feature ambient.triggers.memes.* off — выключить весь мемный набор разом.\n\
 * /feature fun.roll, nix.* reset — снять правила с перечисленных шаблонов.\n\
 * /feature util.** reset — рекурсивно удалить все правила под util.*.\n\
-Правило с более длинным буквенным префиксом побеждает: /feature ambient.keywords.memes.* off + /feature ambient.keywords.memes.goyda on оставит goyda работать, остальное мемное молчит.\n\
+Правило с более длинным буквенным префиксом побеждает: /feature ambient.triggers.memes.* off + /feature ambient.triggers.memes.goyda on оставит goyda работать, остальное мемное молчит.\n\
 Значения, не подходящие под тип конкретного флага (например `endswith` на bool-флаге), будут проигнорированы при чтении — wildcard-правило с bool-значением не сломает соседний enum-флаг.\n\
 кря-кря.";
 
@@ -536,6 +473,13 @@ async fn handle_text(
             Vec::new()
         });
 
+    if features::parse_bool(&features::resolve(&rules, "ambient.music_links").0).unwrap_or(true)
+        && is_directed_to_bot(&msg, &config.bot_username)
+        && handle_music_link(&bot, &msg, &text, &config).await?
+    {
+        return Ok(());
+    }
+
     let pack = triggers::current();
     let ctx = triggers::MsgCtx::new(&text, chat.0);
     let Some(hit) = triggers::scan(&pack, &rules, &ctx) else {
@@ -543,8 +487,8 @@ async fn handle_text(
     };
     let (reply_text, reply_type, quote) = (hit.reply_text, hit.reply_type, hit.quote);
 
-    let scream_on = features::parse_bool(&features::resolve(&rules, "ambient.scream").0)
-        .unwrap_or(true);
+    let scream_on =
+        features::parse_bool(&features::resolve(&rules, "ambient.scream").0).unwrap_or(true);
     let (reply_text, reply_type) = if scream_on {
         let rate = features::resolve(&rules, "ambient.scream.rate")
             .0
@@ -592,6 +536,84 @@ async fn handle_text(
         }
     }
     Ok(())
+}
+
+/// Private chat, a reply to the bot, or an @mention of it.
+fn is_directed_to_bot(msg: &Message, bot_username: &str) -> bool {
+    msg.chat.is_private()
+        || msg
+            .reply_to_message()
+            .and_then(|r| r.from.as_ref())
+            .and_then(|u| u.username.as_deref())
+            .is_some_and(|name| name.eq_ignore_ascii_case(bot_username))
+        || msg
+            .text()
+            .or_else(|| msg.caption())
+            .is_some_and(|text| mentions_username(text, bot_username))
+}
+
+fn mentions_username(text: &str, username: &str) -> bool {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '@'))
+        .filter_map(|token| token.strip_prefix('@'))
+        .any(|name| !name.is_empty() && name.eq_ignore_ascii_case(username))
+}
+
+/// Reply with the song.link page for the first streaming link in `text`.
+/// Returns `false` when there is no such link or it can't be resolved, so
+/// the ambient pipeline still gets its turn.
+async fn handle_music_link(
+    bot: &Bot,
+    msg: &Message,
+    text: &str,
+    config: &BotConfig,
+) -> anyhow::Result<bool> {
+    let Some(link) = music_links::first_music_link(text) else {
+        return Ok(false);
+    };
+    let resolved = music_links::resolve_songlink(
+        &config.music_link_client,
+        &config.songlink,
+        &link.source_url,
+    )
+    .await;
+    let error = resolved
+        .as_ref()
+        .err()
+        .map(|e| truncate_chars(&e.to_string(), 300));
+    let found = resolved.ok();
+
+    let record = crate::db::MusicLinkRecord {
+        chat_id: msg.chat.id.0,
+        message_id: i64::from(msg.id.0),
+        user_id: msg.from.as_ref().map(|u| u.id.0 as i64),
+        source_url: link.source_url,
+        source_host: link.source_host,
+        service: link.service.as_str().to_string(),
+        songlink_url: found.as_ref().map(|r| r.page_url.clone()),
+        entity_unique_id: found.as_ref().and_then(|r| r.entity_unique_id.clone()),
+        status: if found.is_some() { "ok" } else { "error" }.to_string(),
+        error: error.clone(),
+        created_at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0),
+    };
+    if let Err(e) = config.db.insert_music_link(record).await {
+        log::warn!("insert_music_link failed: {e}");
+    }
+
+    let Some(found) = found else {
+        log::warn!(
+            "music link from {}: {}",
+            origin(msg),
+            error.unwrap_or_default()
+        );
+        return Ok(false);
+    };
+    bot.send_message(msg.chat.id, found.page_url)
+        .reply_parameters(reply_params(msg))
+        .await?;
+    Ok(true)
 }
 
 // Ambient pipeline now lives in `crate::triggers::scan`. The legacy
@@ -939,19 +961,28 @@ async fn handle_qva(
                 if v.video.file.size > 10 * 1024 * 1024 {
                     return Err(ProcessingError::of(ProcessingErrorKind::FileTooLarge));
                 }
-                (v.video.file.id.clone(), pp_for_user(VideoPreprocess::VideoThumb))
+                (
+                    v.video.file.id.clone(),
+                    pp_for_user(VideoPreprocess::VideoThumb),
+                )
             }
             MediaKind::Animation(a) => {
                 if a.animation.file.size > 10 * 1024 * 1024 {
                     return Err(ProcessingError::of(ProcessingErrorKind::FileTooLarge));
                 }
-                (a.animation.file.id.clone(), pp_for_user(VideoPreprocess::VideoThumb))
+                (
+                    a.animation.file.id.clone(),
+                    pp_for_user(VideoPreprocess::VideoThumb),
+                )
             }
             MediaKind::Document(d) => {
                 if d.document.file.size > 10 * 1024 * 1024 {
                     return Err(ProcessingError::of(ProcessingErrorKind::FileTooLarge));
                 }
-                (d.document.file.id.clone(), pp_for_user(VideoPreprocess::VideoThumb))
+                (
+                    d.document.file.id.clone(),
+                    pp_for_user(VideoPreprocess::VideoThumb),
+                )
             }
             // Modern Telegram has video stickers — treat them like a video
             // source so /qva on a video sticker round-trips correctly.
@@ -1140,7 +1171,10 @@ async fn handle_reload(bot: &Bot, msg: &Message, config: &BotConfig) -> anyhow::
                 Ok(n) => {
                     bot.send_message(
                         msg.chat.id,
-                        format!("кря: пак обновлён — {n} триггеров, сохранено в {}.", triggers::on_disk_path().display()),
+                        format!(
+                            "кря: пак обновлён — {n} триггеров, сохранено в {}.",
+                            triggers::on_disk_path().display()
+                        ),
                     )
                     .reply_parameters(reply_params(msg))
                     .await?;
@@ -1160,7 +1194,10 @@ async fn handle_reload(bot: &Bot, msg: &Message, config: &BotConfig) -> anyhow::
         Ok(n) => {
             bot.send_message(
                 msg.chat.id,
-                format!("кря: перечитал {} — {n} триггеров.", triggers::on_disk_path().display()),
+                format!(
+                    "кря: перечитал {} — {n} триггеров.",
+                    triggers::on_disk_path().display()
+                ),
             )
             .reply_parameters(reply_params(msg))
             .await?;
@@ -1696,11 +1733,7 @@ fn strip_tags(s: &str) -> String {
     out
 }
 
-async fn handle_inline_toggle(
-    bot: &Bot,
-    msg: &Message,
-    config: &BotConfig,
-) -> anyhow::Result<()> {
+async fn handle_inline_toggle(bot: &Bot, msg: &Message, config: &BotConfig) -> anyhow::Result<()> {
     if !matches!(msg.chat.kind, ChatKind::Private(_)) {
         bot.send_message(msg.chat.id, "только в личке: напишите /inline крякве в DM.")
             .reply_parameters(reply_params(msg))
@@ -2528,11 +2561,7 @@ async fn membership_for_chat(
     ids.into_iter().map(|i| UserId(i as u64)).collect()
 }
 
-async fn is_tea_aware(
-    db: &crate::db::Db,
-    chat: ChatId,
-    kind: &teloxide::types::ChatKind,
-) -> bool {
+async fn is_tea_aware(db: &crate::db::Db, chat: ChatId, kind: &teloxide::types::ChatKind) -> bool {
     if matches!(kind, ChatKind::Private(_)) {
         return true;
     }
@@ -3220,9 +3249,7 @@ fn render_anchor(rules: &[(String, String)], anchor: &str) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for leaf in leaves {
             let (v, by) = features::resolve(rules, leaf.path);
-            let src = by
-                .map(|r| format!(" ← {r}"))
-                .unwrap_or_default();
+            let src = by.map(|r| format!(" ← {r}")).unwrap_or_default();
             out.push(format!("  {}{src}", features::format_leaf(leaf, &v)));
         }
         return out;
@@ -3335,20 +3362,14 @@ fn render_feature_overview(chat_id: i64, rules: &[(String, String)]) -> String {
 
     lines.push(String::new());
     lines.push("уточнить: /feature <ветка> — раскрыть поддерево".to_string());
-    lines.push(
-        "управление (для админов): /feature <шаблон> on|off|<значение>|reset"
-            .to_string(),
-    );
+    lines.push("управление (для админов): /feature <шаблон> on|off|<значение>|reset".to_string());
     lines.join("\n")
 }
 
 /// Effective state under one user-specified pattern.
 fn render_feature_subtree(rules: &[(String, String)], pat: &FeaturePattern) -> String {
     let anchor = anchor_path(pat);
-    let header = format!(
-        "[{}]",
-        if anchor.is_empty() { "все" } else { anchor }
-    );
+    let header = format!("[{}]", if anchor.is_empty() { "все" } else { anchor });
     let mut lines = vec![header];
     lines.extend(render_anchor(rules, anchor));
     lines.join("\n")
@@ -3535,10 +3556,7 @@ fn extract_source(msg: &Message, preferred_langs: &[&str]) -> Option<String> {
                 language: Some(lang),
             } = e.kind()
             {
-                if preferred_langs
-                    .iter()
-                    .any(|p| lang.eq_ignore_ascii_case(p))
-                {
+                if preferred_langs.iter().any(|p| lang.eq_ignore_ascii_case(p)) {
                     return Some(e.text().to_string());
                 }
             }
@@ -3682,7 +3700,9 @@ async fn ambient_math_dollar(bot: &Bot, msg: &Message, config: &BotConfig) {
     };
     let Some(start) = text.find("$$") else { return };
     let after = &text[start + 2..];
-    let Some(end_rel) = after.find("$$") else { return };
+    let Some(end_rel) = after.find("$$") else {
+        return;
+    };
     let source = after[..end_rel].trim();
     if source.is_empty() {
         return;
@@ -3867,11 +3887,7 @@ fn plot_cache_key(doc: &str, opts: &crate::typst::RenderOpts) -> String {
 
 /// Single page → `send_photo`. Two-to-ten pages → `send_media_group`
 /// (Telegram's album cap). Both reply to the originating message.
-async fn send_typst_pages(
-    bot: &Bot,
-    msg: &Message,
-    pages: Vec<Vec<u8>>,
-) -> anyhow::Result<()> {
+async fn send_typst_pages(bot: &Bot, msg: &Message, pages: Vec<Vec<u8>>) -> anyhow::Result<()> {
     match pages.len() {
         0 => Ok(()), // render returns NoOutput before this, but guard anyway
         1 => {
@@ -4099,9 +4115,7 @@ async fn handle_file_inspect(
             let info = crate::file_tools::analyze(&bytes);
             crate::file_tools::format_file_report(Some(&label_clone), &info)
         }
-        FileInspect::Binwalk => {
-            crate::file_tools::format_binwalk_full(Some(&label_clone), &bytes)
-        }
+        FileInspect::Binwalk => crate::file_tools::format_binwalk_full(Some(&label_clone), &bytes),
         FileInspect::Exif => crate::file_tools::format_exif(Some(&label_clone), &bytes),
     })
     .await
@@ -4167,8 +4181,16 @@ fn extract_attachment(msg: &Message) -> Option<(FileId, String, u32)> {
                 .unwrap_or_else(|| "audio".to_string());
             Some((a.audio.file.id.clone(), name, a.audio.file.size))
         }
-        MediaKind::Voice(v) => Some((v.voice.file.id.clone(), "voice".to_string(), v.voice.file.size)),
-        MediaKind::Sticker(s) => Some((s.sticker.file.id.clone(), "sticker".to_string(), s.sticker.file.size)),
+        MediaKind::Voice(v) => Some((
+            v.voice.file.id.clone(),
+            "voice".to_string(),
+            v.voice.file.size,
+        )),
+        MediaKind::Sticker(s) => Some((
+            s.sticker.file.id.clone(),
+            "sticker".to_string(),
+            s.sticker.file.size,
+        )),
         _ => None,
     }
 }
@@ -4219,16 +4241,28 @@ async fn handle_sym(
         .await?;
 
     let render_opts = typst_opts_for(config, msg.chat.id).await;
-    if let Ok(pages) = crate::math::render(
-        &result.latex,
-        crate::math::Dialect::Latex,
-        &render_opts,
-    )
-    .await
+    if let Ok(pages) =
+        crate::math::render(&result.latex, crate::math::Dialect::Latex, &render_opts).await
     {
         if let Err(e) = send_typst_pages(bot, msg, pages).await {
             log::warn!("sym render send: {e}");
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mentions_username;
+
+    #[test]
+    fn mentions_match_whole_usernames_only() {
+        assert!(mentions_username(
+            "@Cryakwa_bot, https://song.link/x",
+            "cryakwa_bot"
+        ));
+        assert!(!mentions_username("@cryakwa_bot2 hi", "cryakwa_bot"));
+        assert!(!mentions_username("cryakwa_bot hi", "cryakwa_bot"));
+        assert!(!mentions_username("@ hi", ""));
+    }
 }

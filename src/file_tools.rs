@@ -138,19 +138,29 @@ pub fn parse_header_arch(data: &[u8]) -> Option<HeaderArch> {
         object::Architecture::Wasm32 => "wasm32",
         object::Architecture::Wasm64 => "wasm64",
         object::Architecture::Xtensa => "xtensa",
-        other => return Some(HeaderArch {
-            format: format_label(&file),
-            arch: format!("{other:?}"),
-            endian: if file.is_little_endian() { "little" } else { "big" },
-            bits: if file.is_64() { 64 } else { 32 },
-            entry: file.entry(),
-            sections: file.sections().count(),
-        }),
+        other => {
+            return Some(HeaderArch {
+                format: format_label(&file),
+                arch: format!("{other:?}"),
+                endian: if file.is_little_endian() {
+                    "little"
+                } else {
+                    "big"
+                },
+                bits: if file.is_64() { 64 } else { 32 },
+                entry: file.entry(),
+                sections: file.sections().count(),
+            })
+        }
     };
     Some(HeaderArch {
         format: format_label(&file),
         arch: arch.to_string(),
-        endian: if file.is_little_endian() { "little" } else { "big" },
+        endian: if file.is_little_endian() {
+            "little"
+        } else {
+            "big"
+        },
         bits: if file.is_64() { 64 } else { 32 },
         entry: file.entry(),
         sections: file.sections().count(),
@@ -183,29 +193,120 @@ pub fn guess_arch_heuristic(data: &[u8], keep_top: usize) -> Vec<ArchGuess> {
         return Vec::new();
     }
 
-    let candidates: Vec<(&'static str, fn() -> Result<Capstone, capstone::Error>)> = vec![
-        ("x86_64",     || Capstone::new().x86().mode(arch::x86::ArchMode::Mode64).build()),
-        ("x86 (32)",   || Capstone::new().x86().mode(arch::x86::ArchMode::Mode32).build()),
-        ("x86 (16)",   || Capstone::new().x86().mode(arch::x86::ArchMode::Mode16).build()),
-        ("aarch64",    || Capstone::new().arm64().mode(arch::arm64::ArchMode::Arm).build()),
-        ("arm (LE)",   || Capstone::new().arm().mode(arch::arm::ArchMode::Arm).endian(capstone::Endian::Little).build()),
-        ("arm (BE)",   || Capstone::new().arm().mode(arch::arm::ArchMode::Arm).endian(capstone::Endian::Big).build()),
-        ("thumb",      || Capstone::new().arm().mode(arch::arm::ArchMode::Thumb).build()),
-        ("riscv64",    || Capstone::new().riscv().mode(arch::riscv::ArchMode::RiscV64).build()),
-        ("riscv32",    || Capstone::new().riscv().mode(arch::riscv::ArchMode::RiscV32).build()),
-        ("mips32 (BE)",|| Capstone::new().mips().mode(arch::mips::ArchMode::Mips32).endian(capstone::Endian::Big).build()),
-        ("mips32 (LE)",|| Capstone::new().mips().mode(arch::mips::ArchMode::Mips32).endian(capstone::Endian::Little).build()),
-        ("mips64 (BE)",|| Capstone::new().mips().mode(arch::mips::ArchMode::Mips64).endian(capstone::Endian::Big).build()),
-        ("mips64 (LE)",|| Capstone::new().mips().mode(arch::mips::ArchMode::Mips64).endian(capstone::Endian::Little).build()),
-        ("powerpc",    || Capstone::new().ppc().mode(arch::ppc::ArchMode::Mode32).endian(capstone::Endian::Big).build()),
-        ("powerpc64",  || Capstone::new().ppc().mode(arch::ppc::ArchMode::Mode64).endian(capstone::Endian::Big).build()),
-        ("sparc",      || Capstone::new().sparc().mode(arch::sparc::ArchMode::Default).build()),
+    type Builder = fn() -> Result<Capstone, capstone::Error>;
+    let candidates: Vec<(&'static str, Builder)> = vec![
+        ("x86_64", || {
+            Capstone::new()
+                .x86()
+                .mode(arch::x86::ArchMode::Mode64)
+                .build()
+        }),
+        ("x86 (32)", || {
+            Capstone::new()
+                .x86()
+                .mode(arch::x86::ArchMode::Mode32)
+                .build()
+        }),
+        ("x86 (16)", || {
+            Capstone::new()
+                .x86()
+                .mode(arch::x86::ArchMode::Mode16)
+                .build()
+        }),
+        ("aarch64", || {
+            Capstone::new()
+                .arm64()
+                .mode(arch::arm64::ArchMode::Arm)
+                .build()
+        }),
+        ("arm (LE)", || {
+            Capstone::new()
+                .arm()
+                .mode(arch::arm::ArchMode::Arm)
+                .endian(capstone::Endian::Little)
+                .build()
+        }),
+        ("arm (BE)", || {
+            Capstone::new()
+                .arm()
+                .mode(arch::arm::ArchMode::Arm)
+                .endian(capstone::Endian::Big)
+                .build()
+        }),
+        ("thumb", || {
+            Capstone::new()
+                .arm()
+                .mode(arch::arm::ArchMode::Thumb)
+                .build()
+        }),
+        ("riscv64", || {
+            Capstone::new()
+                .riscv()
+                .mode(arch::riscv::ArchMode::RiscV64)
+                .build()
+        }),
+        ("riscv32", || {
+            Capstone::new()
+                .riscv()
+                .mode(arch::riscv::ArchMode::RiscV32)
+                .build()
+        }),
+        ("mips32 (BE)", || {
+            Capstone::new()
+                .mips()
+                .mode(arch::mips::ArchMode::Mips32)
+                .endian(capstone::Endian::Big)
+                .build()
+        }),
+        ("mips32 (LE)", || {
+            Capstone::new()
+                .mips()
+                .mode(arch::mips::ArchMode::Mips32)
+                .endian(capstone::Endian::Little)
+                .build()
+        }),
+        ("mips64 (BE)", || {
+            Capstone::new()
+                .mips()
+                .mode(arch::mips::ArchMode::Mips64)
+                .endian(capstone::Endian::Big)
+                .build()
+        }),
+        ("mips64 (LE)", || {
+            Capstone::new()
+                .mips()
+                .mode(arch::mips::ArchMode::Mips64)
+                .endian(capstone::Endian::Little)
+                .build()
+        }),
+        ("powerpc", || {
+            Capstone::new()
+                .ppc()
+                .mode(arch::ppc::ArchMode::Mode32)
+                .endian(capstone::Endian::Big)
+                .build()
+        }),
+        ("powerpc64", || {
+            Capstone::new()
+                .ppc()
+                .mode(arch::ppc::ArchMode::Mode64)
+                .endian(capstone::Endian::Big)
+                .build()
+        }),
+        ("sparc", || {
+            Capstone::new()
+                .sparc()
+                .mode(arch::sparc::ArchMode::Default)
+                .build()
+        }),
     ];
 
     let mut out: Vec<ArchGuess> = Vec::new();
     for (label, builder) in candidates {
         let Ok(cs) = builder() else { continue };
-        let Ok(insns) = cs.disasm_all(window, 0) else { continue };
+        let Ok(insns) = cs.disasm_all(window, 0) else {
+            continue;
+        };
         let bytes_covered: usize = insns.iter().map(|i| i.bytes().len()).sum();
         if bytes_covered == 0 {
             continue;
@@ -217,7 +318,7 @@ pub fn guess_arch_heuristic(data: &[u8], keep_top: usize) -> Vec<ArchGuess> {
             window_bytes: window_len,
         });
     }
-    out.sort_by(|a, b| b.bytes_covered.cmp(&a.bytes_covered));
+    out.sort_by_key(|a| std::cmp::Reverse(a.bytes_covered));
     out.truncate(keep_top);
     out
 }

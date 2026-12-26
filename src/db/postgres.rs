@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use deadpool_postgres::{Config, Pool, Runtime};
 use tokio_postgres::NoTls;
 
-use super::{ChabaniRow, DbError, NixOptRow, NixPkgRow};
+use super::{ChabaniRow, DbError, MusicLinkRecord, NixOptRow, NixPkgRow};
 
 type Result<T> = std::result::Result<T, DbError>;
 
@@ -101,6 +101,24 @@ CREATE TABLE IF NOT EXISTS user_membership (
 
 CREATE INDEX IF NOT EXISTS idx_user_membership_user
     ON user_membership(user_id);
+
+CREATE TABLE IF NOT EXISTS music_links (
+    id               BIGSERIAL PRIMARY KEY,
+    chat_id          BIGINT NOT NULL,
+    message_id       BIGINT NOT NULL,
+    user_id          BIGINT,
+    source_url       TEXT   NOT NULL,
+    source_host      TEXT   NOT NULL,
+    service          TEXT   NOT NULL,
+    songlink_url     TEXT,
+    entity_unique_id TEXT,
+    status           TEXT   NOT NULL,
+    error            TEXT,
+    created_at       BIGINT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_music_links_chat_created
+    ON music_links(chat_id, created_at DESC);
 ";
 
 impl PgDb {
@@ -113,15 +131,17 @@ impl PgDb {
             .create_pool(Some(Runtime::Tokio1), NoTls)
             .map_err(|e| DbError::Other(e.to_string()))?;
 
-        let client = pool.get().await.map_err(|e| DbError::Other(e.to_string()))?;
+        let client = pool
+            .get()
+            .await
+            .map_err(|e| DbError::Other(e.to_string()))?;
         client.batch_execute(SCHEMA).await?;
+        client.batch_execute(super::RENAME_TRIGGER_FLAGS).await?;
 
         Ok(Self { pool })
     }
 
-    async fn conn(
-        &self,
-    ) -> Result<deadpool_postgres::Object> {
+    async fn conn(&self) -> Result<deadpool_postgres::Object> {
         self.pool
             .get()
             .await
@@ -301,9 +321,25 @@ impl PgDb {
                      setweight(to_tsvector('simple', ${}), 'B') || \
                      setweight(to_tsvector('simple', ${}), 'C') || \
                      setweight(to_tsvector('simple', ${}), 'D'))",
-                    p, p+1, p+2, p+3, p+4, p+5, p+6, p+7, p+8, p+9, p+10, p+11, p+12, p+13,
+                    p,
+                    p + 1,
+                    p + 2,
+                    p + 3,
+                    p + 4,
+                    p + 5,
+                    p + 6,
+                    p + 7,
+                    p + 8,
+                    p + 9,
+                    p + 10,
+                    p + 11,
+                    p + 12,
+                    p + 13,
                     // tsvector weights: A=attr_name, B=pname, C=main_program, D=description
-                    p, p+1, p+5, p+3,
+                    p,
+                    p + 1,
+                    p + 5,
+                    p + 3,
                 ));
                 param_idx += 14;
 
@@ -369,9 +405,13 @@ impl PgDb {
                     "(${}, ${}, ${}, ${}, \
                      setweight(to_tsvector('simple', ${}), 'A') || \
                      setweight(to_tsvector('simple', ${}), 'D'))",
-                    p, p+1, p+2, p+3,
+                    p,
+                    p + 1,
+                    p + 2,
+                    p + 3,
                     // A=name, D=description
-                    p, p+3,
+                    p,
+                    p + 3,
                 ));
                 param_idx += 4;
 
@@ -388,11 +428,7 @@ impl PgDb {
         Ok(rows.len())
     }
 
-    pub async fn search_nix_packages(
-        &self,
-        query: &str,
-        limit: i64,
-    ) -> Result<Vec<NixPkgRow>> {
+    pub async fn search_nix_packages(&self, query: &str, limit: i64) -> Result<Vec<NixPkgRow>> {
         let c = self.conn().await?;
         let raw = query.trim().to_string();
         let rows = c
@@ -415,11 +451,7 @@ impl PgDb {
         Ok(rows.iter().map(pkg_from_row).collect())
     }
 
-    pub async fn search_nix_options(
-        &self,
-        query: &str,
-        limit: i64,
-    ) -> Result<Vec<NixOptRow>> {
+    pub async fn search_nix_options(&self, query: &str, limit: i64) -> Result<Vec<NixOptRow>> {
         let c = self.conn().await?;
         let raw = query.trim().to_string();
         let prefix = format!("{}%", raw);
@@ -448,11 +480,7 @@ impl PgDb {
             .collect())
     }
 
-    pub async fn search_nix_programs(
-        &self,
-        binary: &str,
-        limit: i64,
-    ) -> Result<Vec<NixPkgRow>> {
+    pub async fn search_nix_programs(&self, binary: &str, limit: i64) -> Result<Vec<NixPkgRow>> {
         let c = self.conn().await?;
         let rows = c
             .query(
@@ -596,6 +624,31 @@ impl PgDb {
         c.execute(
             "DELETE FROM chat_features WHERE chat_id = $1 AND feature = $2",
             &[&chat_id, &feature],
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn insert_music_link(&self, record: MusicLinkRecord) -> Result<()> {
+        let c = self.conn().await?;
+        c.execute(
+            "INSERT INTO music_links
+             (chat_id, message_id, user_id, source_url, source_host, service,
+              songlink_url, entity_unique_id, status, error, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+            &[
+                &record.chat_id,
+                &record.message_id,
+                &record.user_id,
+                &record.source_url,
+                &record.source_host,
+                &record.service,
+                &record.songlink_url,
+                &record.entity_unique_id,
+                &record.status,
+                &record.error,
+                &record.created_at,
+            ],
         )
         .await?;
         Ok(())

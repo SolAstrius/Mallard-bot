@@ -111,7 +111,10 @@ mod tests {
     fn detect_latex_from_backslash_command() {
         assert_eq!(detect("\\frac{1}{2}"), Dialect::Latex);
         assert_eq!(detect("\\alpha + \\beta"), Dialect::Latex);
-        assert_eq!(detect("\\begin{matrix} 1 & 2 \\end{matrix}"), Dialect::Latex);
+        assert_eq!(
+            detect("\\begin{matrix} 1 & 2 \\end{matrix}"),
+            Dialect::Latex
+        );
     }
 
     #[test]

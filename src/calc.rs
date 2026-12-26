@@ -9,8 +9,8 @@
 //! call is independent (no carry-over of `let` bindings across messages),
 //! matching Mallard's stateless contract.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use rand::Rng;

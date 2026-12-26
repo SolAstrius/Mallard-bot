@@ -66,6 +66,9 @@ spec:
               # 2 GB — the upstream cap when going through a self-hosted
               # Bot API server.
               value: "2147483648"
+            # Packs uploaded with /reload are saved here.
+            - name: MALLARD_TRIGGERS_PATH
+              value: /app/data/triggers.toml
           volumeMounts:
             # ConfigMap ca-bundle-trimmed is created out-of-band.
             - name: ca-trimmed
