@@ -114,6 +114,8 @@ pub const FEATURES: &[FeatureDef] = &[
     FeatureDef { path: "ambient.latex.fenced", default: "off", ty: TypeSpec::Bool },
     FeatureDef { path: "ambient.math.dollar",  default: "off", ty: TypeSpec::Bool },
     FeatureDef { path: "ambient.music_links",  default: "on",  ty: TypeSpec::Bool },
+    // Answer every music link, not only ones addressed to the bot.
+    FeatureDef { path: "ambient.music_links.all", default: "off", ty: TypeSpec::Bool },
 
     // ---- ambient: scream ----
     // Keyword + random triggers are auto-registered from triggers.toml under

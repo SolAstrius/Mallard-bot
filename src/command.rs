@@ -76,6 +76,8 @@ pub enum Command {
     Binwalk,
     #[command(description = "EXIF / метаданные файла в ответ: /exif")]
     Exif,
+    #[command(description = "на что кряква ответит и почему: /triggers test <текст>")]
+    Triggers(String),
     #[command(hide)]
     Reload,
 }

@@ -58,6 +58,9 @@ spec:
               value: /etc/ssl/certs/ca-certificates.crt
             - name: RUST_LOG
               value: "info"
+            # Hours and weekdays in triggers.toml are read in this timezone.
+            - name: TZ
+              value: Europe/Moscow
             # Local Bot API server raises the getFile cap to 2 GB. See
             # deploy/tbot-api.yaml.
             - name: TG_API_URL
