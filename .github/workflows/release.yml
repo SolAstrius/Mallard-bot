@@ -19,10 +19,10 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      - name: Install ffmpeg
+      - name: Install ffmpeg and fontconfig headers
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg
+          sudo apt-get install -y --no-install-recommends ffmpeg libfontconfig1-dev
 
       - name: Cache cargo registry & build
         uses: Swatinem/rust-cache@v2
