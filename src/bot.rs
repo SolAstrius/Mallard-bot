@@ -292,6 +292,21 @@ const HELP_CHA: &str = "/cha — кряква присматривает за ч
 * /cha presence on|off — открыть/закрыть этот чат для обзора (по умолчанию закрыт)\n\
 Сама закроется через 90 минут тишины. кря.";
 
+const HELP_TRIGGERS: &str = "/triggers — на что кряква отвечает сама.\n\
+* /triggers — список групп.\n\
+* /triggers test <текст> — что сработает на этот текст в этом чате и почему.\n\
+* /triggers test @03:00 @пт <текст> — то же, но как будто сейчас три часа ночи пятницы.\n\
+Админ бота может ответить этой командой на файл triggers.toml — кряква проверит его, не включая.\n\
+Выключить лишнее: /feature ambient.triggers.<группа> off.\n\
+кря-кря.";
+
+const HELP_MUSIC: &str =
+    "Музыкальные ссылки: Spotify, Apple Music и Яндекс Музыка превращаются в song.link.\n\
+В группах кряква отвечает, если её упомянуть или ответить на её сообщение.\n\
+* /feature ambient.music_links.all on — отвечать на каждую музыкальную ссылку в чате.\n\
+* /feature ambient.music_links off — не отвечать совсем.\n\
+кря-кря.";
+
 fn help_for(query: &str) -> String {
     let q = query.trim().trim_start_matches('/').to_ascii_lowercase();
     match q.as_str() {
@@ -322,6 +337,8 @@ fn help_for(query: &str) -> String {
         "dns" => HELP_DNS.to_string(),
         "file" | "binwalk" | "exif" => HELP_FILE.to_string(),
         "theme" | "dark" => HELP_THEME.to_string(),
+        "triggers" => HELP_TRIGGERS.to_string(),
+        "music" => HELP_MUSIC.to_string(),
         other => format!(
             "Не ква, не знаю такой команды ({other:?}). \
              Кряква умеет: /snap, /qva, /emoji, /id, /roll, /pick, /horoscope."
@@ -473,8 +490,10 @@ async fn handle_text(
             Vec::new()
         });
 
-    if features::parse_bool(&features::resolve(&rules, "ambient.music_links").0).unwrap_or(true)
-        && is_directed_to_bot(&msg, &config.bot_username)
+    let flag = |path| features::parse_bool(&features::resolve(&rules, path).0);
+    if flag("ambient.music_links").unwrap_or(true)
+        && (flag("ambient.music_links.all").unwrap_or(false)
+            || is_directed_to_bot(&msg, &config.bot_username))
         && handle_music_link(&bot, &msg, &text, &config).await?
     {
         return Ok(());
@@ -482,7 +501,7 @@ async fn handle_text(
 
     let pack = triggers::current();
     let ctx = triggers::MsgCtx::new(&text, chat.0);
-    let Some(hit) = triggers::scan(&pack, &rules, &ctx) else {
+    let Some(hit) = triggers::scan(&pack, &rules, &ctx, triggers::Moment::now()) else {
         return Ok(());
     };
     let (reply_text, reply_type, quote) = (hit.reply_text, hit.reply_type, hit.quote);
@@ -659,6 +678,7 @@ async fn handle_command(
         Command::File => "file".to_string(),
         Command::Binwalk => "binwalk".to_string(),
         Command::Exif => "exif".to_string(),
+        Command::Triggers(r) => format!("triggers {r}").trim().to_string(),
         Command::Reload => "reload".to_string(),
     };
     let reply_kind = msg.reply_to_message().map(describe_media).unwrap_or("none");
@@ -705,6 +725,7 @@ async fn handle_command(
         Command::File => handle_file_inspect(&bot, &msg, &config, FileInspect::Summary).await,
         Command::Binwalk => handle_file_inspect(&bot, &msg, &config, FileInspect::Binwalk).await,
         Command::Exif => handle_file_inspect(&bot, &msg, &config, FileInspect::Exif).await,
+        Command::Triggers(rest) => handle_triggers(&bot, &msg, &rest, &config).await,
         Command::Reload => handle_reload(&bot, &msg, &config).await,
     };
     if let Err(e) = result {
@@ -1129,6 +1150,173 @@ async fn handle_voice(
     Ok(())
 }
 
+fn replied_document(msg: &Message) -> Option<&teloxide::types::Document> {
+    match &msg.reply_to_message()?.kind {
+        MessageKind::Common(c) => match &c.media_kind {
+            MediaKind::Document(d) => Some(&d.document),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `/triggers` lists the groups; `/triggers test <text>` dry-runs a message
+/// against the live pack, or against a replied-to pack file.
+async fn handle_triggers(
+    bot: &Bot,
+    msg: &Message,
+    rest: &str,
+    config: &BotConfig,
+) -> anyhow::Result<()> {
+    let body = triggers_reply(bot, msg, rest.trim(), config).await?;
+    bot.send_message(msg.chat.id, truncate_chars(&body, 4000))
+        .reply_parameters(reply_params(msg))
+        .await?;
+    Ok(())
+}
+
+async fn triggers_reply(
+    bot: &Bot,
+    msg: &Message,
+    rest: &str,
+    config: &BotConfig,
+) -> anyhow::Result<String> {
+    let live = triggers::current();
+    if rest.is_empty() {
+        return Ok(render_trigger_groups(&live));
+    }
+    let (sub, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    if sub != "test" {
+        return Ok(HELP_TRIGGERS.to_string());
+    }
+    let (at, text) = match parse_test_args(args, triggers::Moment::now()) {
+        Ok((_, "")) => return Ok(HELP_TRIGGERS.to_string()),
+        Ok(parsed) => parsed,
+        Err(e) => return Ok(format!("Не ква: {e}")),
+    };
+
+    let pack = match replied_document(msg) {
+        None => live,
+        Some(doc) => {
+            let is_admin = msg.from.as_ref().map(|u| u.id) == config.admin_id;
+            if config.admin_id.is_none() || !is_admin {
+                return Ok("Не ква, новые файлы проверяет только админ бота.".to_string());
+            }
+            let bytes = download_file(bot, doc.file.id.clone()).await?;
+            let parsed = std::str::from_utf8(&bytes)
+                .map_err(|e| e.to_string())
+                .and_then(triggers::parse);
+            match parsed {
+                Ok(p) => Arc::new(p),
+                Err(e) => return Ok(format!("Не ква, файл с ошибкой: {e}")),
+            }
+        }
+    };
+    let rules = config
+        .db
+        .feature_rules_for_chat(msg.chat.id.0)
+        .await
+        .map_err(|e| anyhow::anyhow!("feature_rules_for_chat: {e}"))?;
+    let ctx = triggers::MsgCtx::new(text, msg.chat.id.0);
+    Ok(render_trigger_test(
+        text,
+        at,
+        &triggers::explain(&pack, &rules, &ctx, at),
+    ))
+}
+
+/// Leading `@fri` / `@пт` and `@3` / `@03:00` tokens override the moment;
+/// everything after them is the message to test.
+fn parse_test_args(
+    mut args: &str,
+    mut at: triggers::Moment,
+) -> Result<(triggers::Moment, &str), String> {
+    args = args.trim();
+    while let Some(tail) = args.strip_prefix('@') {
+        let (token, rest) = tail.split_once(char::is_whitespace).unwrap_or((tail, ""));
+        let hour = token.split(':').next().unwrap_or("").parse::<u8>();
+        if let Ok(h) = hour {
+            if h > 23 {
+                return Err(format!("нет такого часа: {token}"));
+            }
+            at.hour = h;
+        } else if let Ok(d) = triggers::weekday_index(token) {
+            at.weekday = chrono::Weekday::try_from(d).map_err(|e| e.to_string())?;
+        } else {
+            // An ordinary @mention: the message itself starts here.
+            break;
+        }
+        args = rest.trim_start();
+    }
+    Ok((at, args))
+}
+
+fn render_trigger_groups(pack: &triggers::TriggerPack) -> String {
+    let mut out = String::from("Кряква отвечает сама:\n");
+    for name in pack.groups.keys() {
+        let leaves: Vec<&str> = pack
+            .triggers
+            .iter()
+            .filter(|t| t.group == *name)
+            .map(|t| t.leaf.as_str())
+            .collect();
+        out.push_str(&format!("* {name}: {}\n", leaves.join(", ")));
+    }
+    out.push_str("Проверить: /triggers test <текст>");
+    out
+}
+
+fn render_trigger_test(
+    text: &str,
+    at: triggers::Moment,
+    verdicts: &[(
+        &triggers::Trigger,
+        Result<triggers::Ready, triggers::Blocked>,
+    )],
+) -> String {
+    use triggers::Blocked;
+    const DAYS: [&str; 7] = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
+    let mut out = format!(
+        "«{}» · {} {:02}:00\n",
+        truncate_chars(text, 100),
+        DAYS[at.weekday.num_days_from_monday() as usize],
+        at.hour
+    );
+    // A keyword reply always beats an unprompted one.
+    let keyword_wins = verdicts
+        .iter()
+        .any(|(_, r)| matches!(r, Ok(r) if r.span.is_some() && r.rate == 1));
+    let mut ready = 0;
+    for (trig, verdict) in verdicts {
+        let line = match verdict {
+            Ok(r) if r.span.is_none() && keyword_wins => {
+                "💤 уступит: слово из сообщения важнее".to_string()
+            }
+            Ok(r) => {
+                ready += 1;
+                match r.rate {
+                    1 => "✅ сработает".to_string(),
+                    n => format!("🎲 1 раз из {n}"),
+                }
+            }
+            Err(Blocked::NoKeyword) => continue,
+            Err(Blocked::Excluded(e)) => format!("⛔️ мешает «{}»", e.to_lowercase()),
+            Err(Blocked::GroupOff) => "⛔️ группа выключена в этом чате".to_string(),
+            Err(Blocked::Off) => "⛔️ выключен в этом чате".to_string(),
+            Err(Blocked::WrongTime) => "⏰ не то время".to_string(),
+            Err(Blocked::Where) => "⛔️ не выполнено условие where".to_string(),
+            Err(Blocked::RateZero) => "⛔️ rate = 0".to_string(),
+        };
+        out.push_str(&format!("{}: {line}\n", trig.id));
+    }
+    match ready {
+        0 => out.push_str("Кряква промолчит."),
+        1 => {}
+        _ => out.push_str("Если выпадет несколько, ответит один случайный."),
+    }
+    out
+}
+
 /// `/reload` — admin-only, DM-only. With no reply: re-read the trigger pack
 /// from `$MALLARD_TRIGGERS_PATH` (falling back to the built-in). When sent
 /// as a reply to a Document message: download the doc, validate it as a
@@ -1148,45 +1336,36 @@ async fn handle_reload(bot: &Bot, msg: &Message, config: &BotConfig) -> anyhow::
     }
 
     // Reply mode: pull TOML from the replied-to Document.
-    if let Some(reply) = msg.reply_to_message() {
-        let doc = match &reply.kind {
-            MessageKind::Common(c) => match &c.media_kind {
-                MediaKind::Document(d) => Some(&d.document),
-                _ => None,
-            },
-            _ => None,
-        };
-        if let Some(doc) = doc {
-            let bytes = download_file(bot, doc.file.id.clone()).await?;
-            let toml_str = match std::str::from_utf8(&bytes) {
-                Ok(s) => s.to_string(),
-                Err(e) => {
-                    bot.send_message(msg.chat.id, format!("файл не UTF-8: {e}"))
-                        .reply_parameters(reply_params(msg))
-                        .await?;
-                    return Ok(());
-                }
-            };
-            match triggers::swap_and_persist(&toml_str) {
-                Ok(n) => {
-                    bot.send_message(
-                        msg.chat.id,
-                        format!(
-                            "кря: пак обновлён — {n} триггеров, сохранено в {}.",
-                            triggers::on_disk_path().display()
-                        ),
-                    )
+    if let Some(doc) = replied_document(msg) {
+        let bytes = download_file(bot, doc.file.id.clone()).await?;
+        let toml_str = match std::str::from_utf8(&bytes) {
+            Ok(s) => s.to_string(),
+            Err(e) => {
+                bot.send_message(msg.chat.id, format!("файл не UTF-8: {e}"))
                     .reply_parameters(reply_params(msg))
                     .await?;
-                }
-                Err(e) => {
-                    bot.send_message(msg.chat.id, format!("кря-кря, не сложилось: {e}"))
-                        .reply_parameters(reply_params(msg))
-                        .await?;
-                }
+                return Ok(());
             }
-            return Ok(());
+        };
+        match triggers::swap_and_persist(&toml_str) {
+            Ok(n) => {
+                bot.send_message(
+                    msg.chat.id,
+                    format!(
+                        "кря: пак обновлён — {n} триггеров, сохранено в {}.",
+                        triggers::on_disk_path().display()
+                    ),
+                )
+                .reply_parameters(reply_params(msg))
+                .await?;
+            }
+            Err(e) => {
+                bot.send_message(msg.chat.id, format!("кря-кря, не сложилось: {e}"))
+                    .reply_parameters(reply_params(msg))
+                    .await?;
+            }
         }
+        return Ok(());
     }
 
     // Bare /reload: re-read from disk (or fall back to built-in).
@@ -4253,7 +4432,51 @@ async fn handle_sym(
 
 #[cfg(test)]
 mod tests {
-    use super::mentions_username;
+    use super::*;
+
+    #[test]
+    fn trigger_test_arguments() {
+        let now = triggers::Moment {
+            hour: 12,
+            weekday: chrono::Weekday::Mon,
+        };
+        let (at, text) = parse_test_args("@03:00 @пт иди спать", now).unwrap();
+        assert_eq!((at.hour, at.weekday), (3, chrono::Weekday::Fri));
+        assert_eq!(text, "иди спать");
+        let (at, text) = parse_test_args("@cryakwa_bot кря", now).unwrap();
+        assert_eq!((at, text), (now, "@cryakwa_bot кря"));
+        assert!(parse_test_args("@25:00 кря", now).is_err());
+    }
+
+    #[test]
+    fn trigger_test_report() {
+        let pack = triggers::parse(
+            r#"
+[[trigger]]
+id = "a.kva"
+match.any = ["ква"]
+reply.text = ["ква"]
+[[trigger]]
+id = "b.night"
+when.hour = "2..5"
+reply.text = ["спать"]
+"#,
+        )
+        .unwrap();
+        let at = triggers::Moment {
+            hour: 3,
+            weekday: chrono::Weekday::Fri,
+        };
+        let report = |text: &str| {
+            let ctx = triggers::MsgCtx::new(text, 1);
+            render_trigger_test(text, at, &triggers::explain(&pack, &[], &ctx, at))
+        };
+        assert_eq!(
+            report("ква"),
+            "«ква» · пт 03:00\na.kva: ✅ сработает\nb.night: 💤 уступит: слово из сообщения важнее\n"
+        );
+        assert_eq!(report("эй"), "«эй» · пт 03:00\nb.night: ✅ сработает\n");
+    }
 
     #[test]
     fn mentions_match_whole_usernames_only() {

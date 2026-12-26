@@ -364,15 +364,15 @@ fn parse_weekday_range(s: &str) -> Result<WeekdaySet, String> {
     Ok(WeekdaySet { mask })
 }
 
-fn weekday_index(s: &str) -> Result<u8, String> {
-    match s.to_ascii_lowercase().as_str() {
-        "mon" | "monday" => Ok(0),
-        "tue" | "tuesday" => Ok(1),
-        "wed" | "wednesday" => Ok(2),
-        "thu" | "thursday" => Ok(3),
-        "fri" | "friday" => Ok(4),
-        "sat" | "saturday" => Ok(5),
-        "sun" | "sunday" => Ok(6),
+pub(crate) fn weekday_index(s: &str) -> Result<u8, String> {
+    match s.to_lowercase().as_str() {
+        "mon" | "пн" | "monday" => Ok(0),
+        "tue" | "вт" | "tuesday" => Ok(1),
+        "wed" | "ср" | "wednesday" => Ok(2),
+        "thu" | "чт" | "thursday" => Ok(3),
+        "fri" | "пт" | "friday" => Ok(4),
+        "sat" | "сб" | "saturday" => Ok(5),
+        "sun" | "вс" | "sunday" => Ok(6),
         _ => Err(format!("unknown weekday: {s}")),
     }
 }
@@ -407,80 +407,28 @@ pub struct TriggerHit {
 /// Keyword triggers take priority over any-match (random) triggers: if any
 /// keyword trigger survives all gates, only those are considered; otherwise
 /// any-match triggers compete.
-pub fn scan(pack: &TriggerPack, rules: &[(String, String)], ctx: &MsgCtx) -> Option<TriggerHit> {
-    let now = Local::now();
-    let hour = now.hour() as u8;
-    let weekday = now.weekday();
-
+pub fn scan(
+    pack: &TriggerPack,
+    rules: &[(String, String)],
+    ctx: &MsgCtx,
+    at: Moment,
+) -> Option<TriggerHit> {
+    if ctx.text.is_empty() {
+        return None;
+    }
     let mut rng = rand::thread_rng();
     let mut kw_survivors: Vec<(&Trigger, (usize, usize))> = Vec::new();
     let mut any_survivors: Vec<&Trigger> = Vec::new();
     let engine = rhai_engine();
 
     for trig in &pack.triggers {
-        // group + per-trigger kill switches
-        if !flag_bool(rules, &format!("ambient.triggers.{}", trig.group), true) {
+        let Ok(ready) = check(trig, rules, ctx, at, &engine) else {
             continue;
-        }
-        if !flag_bool(
-            rules,
-            &format!("ambient.triggers.{}.{}", trig.group, trig.leaf),
-            true,
-        ) {
-            continue;
-        }
-        // exclude
-        if trig.exclude.iter().any(|e| ctx.upper.contains(e.as_str())) {
-            continue;
-        }
-        // match (keyword vs any-match)
-        let span: Option<(usize, usize)> = if trig.keywords.is_empty() {
-            None
-        } else {
-            let mode = {
-                let mode_path = format!("ambient.triggers.{}.mode", trig.group);
-                let s = features::resolve(rules, &mode_path).0;
-                MatchMode::parse(&s).unwrap_or(trig.mode)
-            };
-            let m = trig
-                .keywords
-                .iter()
-                .find_map(|k| match_keyword(mode, &ctx.upper, k));
-            if m.is_none() {
-                continue;
-            }
-            m
         };
-        // when
-        if let Some(w) = &trig.when {
-            if let Some(hs) = &w.hours {
-                if !hs.contains(hour) {
-                    continue;
-                }
-            }
-            if let Some(ws) = &w.weekdays {
-                if !ws.contains(weekday) {
-                    continue;
-                }
-            }
-        }
-        // where (Rhai)
-        if let Some(ast) = &trig.where_ast {
-            if !eval_where(&engine, ast, ctx, hour, weekday) {
-                continue;
-            }
-        }
-        // rate
-        let rate_path = format!("ambient.triggers.{}.{}.rate", trig.group, trig.leaf);
-        let rate = flag_int(rules, &rate_path, trig.rate);
-        if rate == 0 {
+        if ready.rate > 1 && rng.gen_range(0..ready.rate) != 0 {
             continue;
         }
-        if rate > 1 && rng.gen_range(0..rate) != 0 {
-            continue;
-        }
-
-        match span {
+        match ready.span {
             Some(s) => kw_survivors.push((trig, s)),
             None => any_survivors.push(trig),
         }
@@ -510,15 +458,119 @@ pub fn scan(pack: &TriggerPack, rules: &[(String, String)], ctx: &MsgCtx) -> Opt
     })
 }
 
-fn flag_bool(rules: &[(String, String)], path: &str, default: bool) -> bool {
-    features::parse_bool(&features::resolve(rules, path).0).unwrap_or(default)
+/// The hour and weekday a message is judged at, in the bot's timezone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Moment {
+    pub hour: u8,
+    pub weekday: Weekday,
 }
 
-fn flag_int(rules: &[(String, String)], path: &str, default: u32) -> u32 {
-    features::resolve(rules, path)
-        .0
-        .parse::<u32>()
-        .unwrap_or(default)
+impl Moment {
+    pub fn now() -> Self {
+        let now = Local::now();
+        Self {
+            hour: now.hour() as u8,
+            weekday: now.weekday(),
+        }
+    }
+}
+
+/// Why a trigger never reaches the rate dice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Blocked {
+    NoKeyword,
+    Excluded(String),
+    GroupOff,
+    Off,
+    WrongTime,
+    Where,
+    RateZero,
+}
+
+/// A trigger that passed every gate and fires once in `rate` messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ready {
+    /// Matched byte range; `None` for triggers without keywords.
+    pub span: Option<(usize, usize)>,
+    pub rate: u32,
+}
+
+/// Every gate except the dice. Shared by [`scan`] and [`explain`].
+fn check(
+    trig: &Trigger,
+    rules: &[(String, String)],
+    ctx: &MsgCtx,
+    at: Moment,
+    engine: &Engine,
+) -> Result<Ready, Blocked> {
+    let group = format!("ambient.triggers.{}", trig.group);
+    let path = format!("{group}.{}", trig.leaf);
+
+    let span = if trig.keywords.is_empty() {
+        None
+    } else {
+        let mode = rule_value(rules, &format!("{group}.mode"))
+            .and_then(|s| MatchMode::parse(&s))
+            .unwrap_or(trig.mode);
+        let hit = trig
+            .keywords
+            .iter()
+            .find_map(|k| match_keyword(mode, &ctx.upper, k));
+        Some(hit.ok_or(Blocked::NoKeyword)?)
+    };
+    if let Some(e) = trig.exclude.iter().find(|e| ctx.upper.contains(*e)) {
+        return Err(Blocked::Excluded(e.clone()));
+    }
+    let off =
+        |path: &str| rule_value(rules, path).and_then(|v| features::parse_bool(&v)) == Some(false);
+    if off(&group) {
+        return Err(Blocked::GroupOff);
+    }
+    if off(&path) {
+        return Err(Blocked::Off);
+    }
+    if let Some(w) = &trig.when {
+        let hour_ok = w.hours.is_none_or(|hs| hs.contains(at.hour));
+        let day_ok = w.weekdays.is_none_or(|ws| ws.contains(at.weekday));
+        if !(hour_ok && day_ok) {
+            return Err(Blocked::WrongTime);
+        }
+    }
+    if let Some(ast) = &trig.where_ast {
+        if !eval_where(engine, ast, ctx, at) {
+            return Err(Blocked::Where);
+        }
+    }
+    let rate = rule_value(rules, &format!("{path}.rate"))
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(trig.rate);
+    if rate == 0 {
+        return Err(Blocked::RateZero);
+    }
+    Ok(Ready { span, rate })
+}
+
+/// The chat's own rule for `path`. Defaults come from the pack being judged,
+/// which may not be the live one.
+fn rule_value(rules: &[(String, String)], path: &str) -> Option<String> {
+    let (value, rule) = features::resolve(rules, path);
+    rule.map(|_| value)
+}
+
+/// What every relevant trigger would do with this message: all triggers
+/// whose keyword matched, and all that need no keyword.
+pub fn explain<'p>(
+    pack: &'p TriggerPack,
+    rules: &[(String, String)],
+    ctx: &MsgCtx,
+    at: Moment,
+) -> Vec<(&'p Trigger, Result<Ready, Blocked>)> {
+    let engine = rhai_engine();
+    pack.triggers
+        .iter()
+        .map(|t| (t, check(t, rules, ctx, at, &engine)))
+        .filter(|(_, r)| *r != Err(Blocked::NoKeyword))
+        .collect()
 }
 
 fn utf16_offset(s: &str, byte_pos: usize) -> u32 {
@@ -537,12 +589,12 @@ fn rhai_engine() -> Engine {
     e
 }
 
-fn eval_where(engine: &Engine, ast: &AST, ctx: &MsgCtx, hour: u8, weekday: Weekday) -> bool {
+fn eval_where(engine: &Engine, ast: &AST, ctx: &MsgCtx, at: Moment) -> bool {
     let mut scope = Scope::new();
     scope.push_constant("text", ctx.text.to_string());
     scope.push_constant("chat_id", ctx.chat_id);
-    scope.push_constant("hour", hour as i64);
-    scope.push_constant("weekday", weekday.num_days_from_monday() as i64);
+    scope.push_constant("hour", at.hour as i64);
+    scope.push_constant("weekday", at.weekday.num_days_from_monday() as i64);
     scope.push_constant("len", ctx.text.chars().count() as i64);
     match engine.eval_ast_with_scope::<bool>(&mut scope, ast) {
         Ok(b) => b,
@@ -789,5 +841,78 @@ reply.text = ["morning"]
 "#;
         let p = parse(s).unwrap();
         assert!(p.triggers[0].where_ast.is_some());
+    }
+    fn at(hour: u8, weekday: Weekday) -> Moment {
+        Moment { hour, weekday }
+    }
+
+    fn outcome(
+        toml: &str,
+        rules: &[(&str, &str)],
+        text: &str,
+        at: Moment,
+    ) -> Option<Result<Ready, Blocked>> {
+        let pack = parse(toml).unwrap();
+        let rules: Vec<(String, String)> = rules
+            .iter()
+            .map(|(f, v)| (f.to_string(), v.to_string()))
+            .collect();
+        explain(&pack, &rules, &MsgCtx::new(text, 1), at)
+            .into_iter()
+            .next()
+            .map(|(_, r)| r)
+    }
+
+    #[test]
+    fn explain_names_the_gate_that_stopped_a_trigger() {
+        let kar = r#"
+[[trigger]]
+id = "test_a.kar"
+match = { any = ["кар"], exclude = ["карт"] }
+rate = 5
+reply.text = ["кар"]
+"#;
+        let noon = at(12, Weekday::Mon);
+        assert_eq!(outcome(kar, &[], "привет", noon), None);
+        assert_eq!(
+            outcome(kar, &[], "карта", noon),
+            Some(Err(Blocked::Excluded("КАРТ".into())))
+        );
+        assert_eq!(outcome(kar, &[], "кар", noon).unwrap().unwrap().rate, 5);
+        let group_off = [("ambient.triggers.test_a", "off")];
+        assert_eq!(
+            outcome(kar, &group_off, "кар", noon),
+            Some(Err(Blocked::GroupOff))
+        );
+        let leaf_off = [("ambient.triggers.test_a.kar", "off")];
+        assert_eq!(
+            outcome(kar, &leaf_off, "кар", noon),
+            Some(Err(Blocked::Off))
+        );
+        let zero = [("ambient.triggers.test_a.kar.rate", "0")];
+        assert_eq!(
+            outcome(kar, &zero, "кар", noon),
+            Some(Err(Blocked::RateZero))
+        );
+    }
+
+    #[test]
+    fn time_window_and_condition() {
+        let night = r#"
+[[trigger]]
+id = "test_b.night"
+when = { hour = "23, 0..5", weekday = "fri" }
+where = "len < 10"
+reply.text = ["спать"]
+"#;
+        let run = |text, h, d| outcome(night, &[], text, at(h, d)).unwrap();
+        assert!(run("эй", 3, Weekday::Fri).is_ok());
+        assert!(run("эй", 23, Weekday::Fri).is_ok());
+        assert_eq!(run("эй", 5, Weekday::Fri), Err(Blocked::WrongTime));
+        assert_eq!(run("эй", 3, Weekday::Sat), Err(Blocked::WrongTime));
+        assert_eq!(
+            run("длинное сообщение", 3, Weekday::Fri),
+            Err(Blocked::Where)
+        );
     }
 }
