@@ -8,30 +8,6 @@ metadata:
 #     --from-env-file=.env --dry-run=client -o yaml | kubectl apply -f -
 # Do NOT commit a Secret manifest with real values to this repo.
 ---
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: mallard-voices
-  namespace: mallard
-spec:
-  accessModes: ["ReadWriteOnce"]
-  storageClassName: openebs-zfs
-  resources:
-    requests:
-      storage: 1Gi
----
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: mallard-data
-  namespace: mallard
-spec:
-  accessModes: ["ReadWriteOnce"]
-  storageClassName: openebs-zfs
-  resources:
-    requests:
-      storage: 1Gi
----
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -52,12 +28,15 @@ spec:
       labels:
         app: mallard-bot
     spec:
+      # voices/ and data/ are hostPath volumes on this node.
+      nodeSelector:
+        kubernetes.io/hostname: spica
       initContainers:
-        # Seed the persistent voices/ PVC from the image-baked defaults the
+        # Seed the persistent voices/ volume from the image-baked defaults the
         # first time the pod starts. `cp -rn` (no-clobber) means user-added
         # clips persist across image upgrades.
         - name: seed-voices
-          image: mallard-bot:006d32a
+          image: registry.sol.moe/mallard-bot:pg
           imagePullPolicy: IfNotPresent
           command: ["sh", "-c", "cp -rn /app/default-voices/. /app/voices/ || true"]
           volumeMounts:
@@ -65,12 +44,18 @@ spec:
               mountPath: /app/voices
       containers:
         - name: bot
-          image: mallard-bot:006d32a
-          imagePullPolicy: IfNotPresent
+          image: registry.sol.moe/mallard-bot:pg
+          imagePullPolicy: Always
           envFrom:
             - secretRef:
                 name: mallard-bot-env
           env:
+            - name: SSL_CERT_FILE
+              value: /etc/ssl/certs/ca-certificates.crt
+            - name: REQUESTS_CA_BUNDLE
+              value: /etc/ssl/certs/ca-certificates.crt
+            - name: CURL_CA_BUNDLE
+              value: /etc/ssl/certs/ca-certificates.crt
             - name: RUST_LOG
               value: "info"
             # Local Bot API server raises the getFile cap to 2 GB. See
@@ -82,6 +67,11 @@ spec:
               # Bot API server.
               value: "2147483648"
           volumeMounts:
+            # ConfigMap ca-bundle-trimmed is created out-of-band.
+            - name: ca-trimmed
+              mountPath: /etc/ssl/certs/ca-certificates.crt
+              subPath: ca-certificates.crt
+              readOnly: true
             - name: voices
               mountPath: /app/voices
             - name: data
@@ -103,12 +93,17 @@ spec:
               # bulk-insert overhead. Steady-state RSS is ~150 MB.
               memory: "2500Mi"
       volumes:
-        - name: voices
-          persistentVolumeClaim:
-            claimName: mallard-voices
+        - name: ca-trimmed
+          configMap:
+            name: ca-bundle-trimmed
         - name: data
-          persistentVolumeClaim:
-            claimName: mallard-data
+          hostPath:
+            path: /data/k8s/mallard/data
+            type: DirectoryOrCreate
+        - name: voices
+          hostPath:
+            path: /data/k8s/mallard/voices
+            type: DirectoryOrCreate
         - name: tbot-api-files
           hostPath:
             path: /data/k8s/tbot-api
