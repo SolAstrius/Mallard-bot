@@ -34,7 +34,10 @@ fn render_square_corners_opaque_circle_corners_clear() {
     let ci = render(Mask::Circle, 128);
     // ~6% inset matches the 0.976 scale factor; pixel (8,8) is well inside the
     // square but far outside the inscribed circle.
-    assert!(sq.get_pixel(8, 8)[3] > 200, "square should cover near-corner");
+    assert!(
+        sq.get_pixel(8, 8)[3] > 200,
+        "square should cover near-corner"
+    );
     assert_eq!(ci.get_pixel(8, 8)[3], 0, "circle should not");
 }
 

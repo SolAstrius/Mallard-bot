@@ -93,10 +93,7 @@ fn random_rate_zero_never_fires() {
 fn group_kill_switch() {
     init_triggers();
     let pack = triggers::current();
-    let rules = vec![(
-        "ambient.triggers.creatures".to_string(),
-        "off".to_string(),
-    )];
+    let rules = vec![("ambient.triggers.creatures".to_string(), "off".to_string())];
     // With creatures group off, "ква" should not produce a creatures.kva reply.
     for _ in 0..20 {
         let ctx = triggers::MsgCtx::new("ква", 0);

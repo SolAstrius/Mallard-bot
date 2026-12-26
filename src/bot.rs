@@ -20,10 +20,10 @@ use crate::imaging::{image_to_emoji, image_to_sticker, FilePreprocessType};
 use crate::mallard::{self, Mallard};
 use crate::mask::Mask;
 use crate::music_links::{self, SonglinkConfig};
-use crate::triggers;
 use crate::quote::render_quote;
 use crate::responses::ResponseType;
 use crate::stickerpack::{PackKind, StickerPack};
+use crate::triggers;
 use crate::video::{video_to_emoji, video_to_sticker, VideoPreprocess};
 
 pub type SharedMallard = Arc<Mutex<Mallard>>;
@@ -68,7 +68,9 @@ pub enum Command {
     Pick(String),
     #[command(description = "гороскоп на сегодня для одной из зверушек")]
     Horoscope,
-    #[command(description = "чабань: /cha [название], /cha join, /cha here, /cha leave — кряква присматривает за чаем")]
+    #[command(
+        description = "чабань: /cha [название], /cha join, /cha here, /cha leave — кряква присматривает за чаем"
+    )]
     Cha(String),
     #[command(description = "следующая заварка за твоей чабанью")]
     Sip,
@@ -82,7 +84,9 @@ pub enum Command {
     Nchan(String),
     #[command(description = "найти flake в реестре: /nflake nixpkgs")]
     Nflake(String),
-    #[command(description = "флаги в чате: /feature, /feature <шаблон> on|off|reset (для админов)")]
+    #[command(
+        description = "флаги в чате: /feature, /feature <шаблон> on|off|reset (для админов)"
+    )]
     Feature(String),
     #[command(description = "отрендерить typst: /typst x^2 + 1 (или в ответ на сообщение)")]
     Typst(String),
@@ -96,7 +100,9 @@ pub enum Command {
     Inline,
     #[command(description = "посчитать: /calc 1/3 + 1/3 + 1/3, /calc 60 mph in m/s, /calc 2^256")]
     Calc(String),
-    #[command(description = "символьные штуки: /sym diff(sin(x), x), /sym solve(x^2-4, x), /sym series(sin(x), x, 0, 7)")]
+    #[command(
+        description = "символьные штуки: /sym diff(sin(x), x), /sym solve(x^2-4, x), /sym series(sin(x), x, 0, 7)"
+    )]
     Sym(String),
     #[command(description = "нарисовать график: /plot sin(x), 0, 2*pi")]
     Plot(String),
@@ -227,12 +233,14 @@ const HELP_LATEX: &str = "/latex (и /tex) — отрендерить latex-ма
 Поддерживается основной набор математических команд: \\frac, \\sum, \\int, \\sqrt, \\alpha, \\begin{matrix}…\\end{matrix} и так далее. TikZ, кастомные \\newcommand и полноценные документы — это к /typst.\n\
 кря-кря.";
 
-const HELP_MATH: &str = "/math <код> — кряква сама смотрит на источник и решает, typst это или latex.\n\
+const HELP_MATH: &str =
+    "/math <код> — кряква сама смотрит на источник и решает, typst это или latex.\n\
 Эвристика простая: если в коде есть \\<буквы> (например \\frac) — это latex, иначе typst.\n\
 Если автоопределение промахнулось, используйте явные /typst или /latex.\n\
 кря-кря.";
 
-const HELP_CALC: &str = "/calc <выражение> — посчитать. Под капотом fend-core, точная арифметика и куча единиц.\n\
+const HELP_CALC: &str =
+    "/calc <выражение> — посчитать. Под капотом fend-core, точная арифметика и куча единиц.\n\
 Что умеет:\n\
 * арифметика без округлений: /calc 1/3 + 1/3 + 1/3 → 1\n\
 * большие числа: /calc 100! или /calc 2^256\n\
@@ -283,7 +291,8 @@ const HELP_SYM: &str = "/sym <выражение> — символьные оп�
 Для численных вычислений см. /calc — там точная арифметика, единицы измерения и даты.\n\
 кря-кря.";
 
-const HELP_INLINE: &str = "/inline — переключить расширенный inline-режим (только в личке у кряквы).\n\
+const HELP_INLINE: &str =
+    "/inline — переключить расширенный inline-режим (только в личке у кряквы).\n\
 По умолчанию инлайн (@<бот> ...) возвращает только зверушку дня — это легаси и оно не меняется.\n\
 После включения в инлайне доступны:\n\
 * @<бот> roll 2d6 — кубики\n\
@@ -553,8 +562,8 @@ async fn handle_text(
     };
     let (reply_text, reply_type, quote) = (hit.reply_text, hit.reply_type, hit.quote);
 
-    let scream_on = features::parse_bool(&features::resolve(&rules, "ambient.scream").0)
-        .unwrap_or(true);
+    let scream_on =
+        features::parse_bool(&features::resolve(&rules, "ambient.scream").0).unwrap_or(true);
     let (reply_text, reply_type) = if scream_on {
         let rate = features::resolve(&rules, "ambient.scream.rate")
             .0
@@ -949,19 +958,28 @@ async fn handle_qva(
                 if v.video.file.size > 10 * 1024 * 1024 {
                     return Err(ProcessingError::of(ProcessingErrorKind::FileTooLarge));
                 }
-                (v.video.file.id.clone(), pp_for_user(VideoPreprocess::VideoThumb))
+                (
+                    v.video.file.id.clone(),
+                    pp_for_user(VideoPreprocess::VideoThumb),
+                )
             }
             MediaKind::Animation(a) => {
                 if a.animation.file.size > 10 * 1024 * 1024 {
                     return Err(ProcessingError::of(ProcessingErrorKind::FileTooLarge));
                 }
-                (a.animation.file.id.clone(), pp_for_user(VideoPreprocess::VideoThumb))
+                (
+                    a.animation.file.id.clone(),
+                    pp_for_user(VideoPreprocess::VideoThumb),
+                )
             }
             MediaKind::Document(d) => {
                 if d.document.file.size > 10 * 1024 * 1024 {
                     return Err(ProcessingError::of(ProcessingErrorKind::FileTooLarge));
                 }
-                (d.document.file.id.clone(), pp_for_user(VideoPreprocess::VideoThumb))
+                (
+                    d.document.file.id.clone(),
+                    pp_for_user(VideoPreprocess::VideoThumb),
+                )
             }
             // Modern Telegram has video stickers — treat them like a video
             // source so /qva on a video sticker round-trips correctly.
@@ -1150,7 +1168,10 @@ async fn handle_reload(bot: &Bot, msg: &Message, config: &BotConfig) -> anyhow::
                 Ok(n) => {
                     bot.send_message(
                         msg.chat.id,
-                        format!("кря: пак обновлён — {n} триггеров, сохранено в {}.", triggers::on_disk_path().display()),
+                        format!(
+                            "кря: пак обновлён — {n} триггеров, сохранено в {}.",
+                            triggers::on_disk_path().display()
+                        ),
                     )
                     .reply_parameters(reply_params(msg))
                     .await?;
@@ -1170,7 +1191,10 @@ async fn handle_reload(bot: &Bot, msg: &Message, config: &BotConfig) -> anyhow::
         Ok(n) => {
             bot.send_message(
                 msg.chat.id,
-                format!("кря: перечитал {} — {n} триггеров.", triggers::on_disk_path().display()),
+                format!(
+                    "кря: перечитал {} — {n} триггеров.",
+                    triggers::on_disk_path().display()
+                ),
             )
             .reply_parameters(reply_params(msg))
             .await?;
@@ -1706,11 +1730,7 @@ fn strip_tags(s: &str) -> String {
     out
 }
 
-async fn handle_inline_toggle(
-    bot: &Bot,
-    msg: &Message,
-    config: &BotConfig,
-) -> anyhow::Result<()> {
+async fn handle_inline_toggle(bot: &Bot, msg: &Message, config: &BotConfig) -> anyhow::Result<()> {
     if !matches!(msg.chat.kind, ChatKind::Private(_)) {
         bot.send_message(msg.chat.id, "только в личке: напишите /inline крякве в DM.")
             .reply_parameters(reply_params(msg))
@@ -2538,11 +2558,7 @@ async fn membership_for_chat(
     ids.into_iter().map(|i| UserId(i as u64)).collect()
 }
 
-async fn is_tea_aware(
-    db: &crate::db::Db,
-    chat: ChatId,
-    kind: &teloxide::types::ChatKind,
-) -> bool {
+async fn is_tea_aware(db: &crate::db::Db, chat: ChatId, kind: &teloxide::types::ChatKind) -> bool {
     if matches!(kind, ChatKind::Private(_)) {
         return true;
     }
@@ -3230,9 +3246,7 @@ fn render_anchor(rules: &[(String, String)], anchor: &str) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for leaf in leaves {
             let (v, by) = features::resolve(rules, leaf.path);
-            let src = by
-                .map(|r| format!(" ← {r}"))
-                .unwrap_or_default();
+            let src = by.map(|r| format!(" ← {r}")).unwrap_or_default();
             out.push(format!("  {}{src}", features::format_leaf(leaf, &v)));
         }
         return out;
@@ -3345,20 +3359,14 @@ fn render_feature_overview(chat_id: i64, rules: &[(String, String)]) -> String {
 
     lines.push(String::new());
     lines.push("уточнить: /feature <ветка> — раскрыть поддерево".to_string());
-    lines.push(
-        "управление (для админов): /feature <шаблон> on|off|<значение>|reset"
-            .to_string(),
-    );
+    lines.push("управление (для админов): /feature <шаблон> on|off|<значение>|reset".to_string());
     lines.join("\n")
 }
 
 /// Effective state under one user-specified pattern.
 fn render_feature_subtree(rules: &[(String, String)], pat: &FeaturePattern) -> String {
     let anchor = anchor_path(pat);
-    let header = format!(
-        "[{}]",
-        if anchor.is_empty() { "все" } else { anchor }
-    );
+    let header = format!("[{}]", if anchor.is_empty() { "все" } else { anchor });
     let mut lines = vec![header];
     lines.extend(render_anchor(rules, anchor));
     lines.join("\n")
@@ -3545,10 +3553,7 @@ fn extract_source(msg: &Message, preferred_langs: &[&str]) -> Option<String> {
                 language: Some(lang),
             } = e.kind()
             {
-                if preferred_langs
-                    .iter()
-                    .any(|p| lang.eq_ignore_ascii_case(p))
-                {
+                if preferred_langs.iter().any(|p| lang.eq_ignore_ascii_case(p)) {
                     return Some(e.text().to_string());
                 }
             }
@@ -3692,7 +3697,9 @@ async fn ambient_math_dollar(bot: &Bot, msg: &Message, config: &BotConfig) {
     };
     let Some(start) = text.find("$$") else { return };
     let after = &text[start + 2..];
-    let Some(end_rel) = after.find("$$") else { return };
+    let Some(end_rel) = after.find("$$") else {
+        return;
+    };
     let source = after[..end_rel].trim();
     if source.is_empty() {
         return;
@@ -3877,11 +3884,7 @@ fn plot_cache_key(doc: &str, opts: &crate::typst::RenderOpts) -> String {
 
 /// Single page → `send_photo`. Two-to-ten pages → `send_media_group`
 /// (Telegram's album cap). Both reply to the originating message.
-async fn send_typst_pages(
-    bot: &Bot,
-    msg: &Message,
-    pages: Vec<Vec<u8>>,
-) -> anyhow::Result<()> {
+async fn send_typst_pages(bot: &Bot, msg: &Message, pages: Vec<Vec<u8>>) -> anyhow::Result<()> {
     match pages.len() {
         0 => Ok(()), // render returns NoOutput before this, but guard anyway
         1 => {
@@ -4109,9 +4112,7 @@ async fn handle_file_inspect(
             let info = crate::file_tools::analyze(&bytes);
             crate::file_tools::format_file_report(Some(&label_clone), &info)
         }
-        FileInspect::Binwalk => {
-            crate::file_tools::format_binwalk_full(Some(&label_clone), &bytes)
-        }
+        FileInspect::Binwalk => crate::file_tools::format_binwalk_full(Some(&label_clone), &bytes),
         FileInspect::Exif => crate::file_tools::format_exif(Some(&label_clone), &bytes),
     })
     .await
@@ -4177,8 +4178,16 @@ fn extract_attachment(msg: &Message) -> Option<(FileId, String, u32)> {
                 .unwrap_or_else(|| "audio".to_string());
             Some((a.audio.file.id.clone(), name, a.audio.file.size))
         }
-        MediaKind::Voice(v) => Some((v.voice.file.id.clone(), "voice".to_string(), v.voice.file.size)),
-        MediaKind::Sticker(s) => Some((s.sticker.file.id.clone(), "sticker".to_string(), s.sticker.file.size)),
+        MediaKind::Voice(v) => Some((
+            v.voice.file.id.clone(),
+            "voice".to_string(),
+            v.voice.file.size,
+        )),
+        MediaKind::Sticker(s) => Some((
+            s.sticker.file.id.clone(),
+            "sticker".to_string(),
+            s.sticker.file.size,
+        )),
         _ => None,
     }
 }
@@ -4229,12 +4238,8 @@ async fn handle_sym(
         .await?;
 
     let render_opts = typst_opts_for(config, msg.chat.id).await;
-    if let Ok(pages) = crate::math::render(
-        &result.latex,
-        crate::math::Dialect::Latex,
-        &render_opts,
-    )
-    .await
+    if let Ok(pages) =
+        crate::math::render(&result.latex, crate::math::Dialect::Latex, &render_opts).await
     {
         if let Err(e) = send_typst_pages(bot, msg, pages).await {
             log::warn!("sym render send: {e}");

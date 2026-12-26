@@ -125,7 +125,10 @@ pub fn first_music_link(text: &str) -> Option<MusicLinkCandidate> {
         .filter_map(|m| normalize_url(m.as_str()))
         .find_map(|url| {
             let parsed = Url::parse(&url).ok()?;
-            let host = parsed.host_str()?.trim_start_matches("www.").to_ascii_lowercase();
+            let host = parsed
+                .host_str()?
+                .trim_start_matches("www.")
+                .to_ascii_lowercase();
             let service = classify_host(&host)?;
             Some(MusicLinkCandidate {
                 source_url: url,

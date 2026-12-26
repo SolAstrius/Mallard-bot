@@ -92,10 +92,18 @@ pub fn parse_args(inner: &str) -> Result<PlotRequest, PlotError> {
         ));
     }
 
-    let lo = parse_const(parts[parts.len() - 2])
-        .ok_or_else(|| PlotError::Parse(format!("не понял начало: {:?}", parts[parts.len() - 2].trim())))?;
-    let hi = parse_const(parts[parts.len() - 1])
-        .ok_or_else(|| PlotError::Parse(format!("не понял конец: {:?}", parts[parts.len() - 1].trim())))?;
+    let lo = parse_const(parts[parts.len() - 2]).ok_or_else(|| {
+        PlotError::Parse(format!(
+            "не понял начало: {:?}",
+            parts[parts.len() - 2].trim()
+        ))
+    })?;
+    let hi = parse_const(parts[parts.len() - 1]).ok_or_else(|| {
+        PlotError::Parse(format!(
+            "не понял конец: {:?}",
+            parts[parts.len() - 1].trim()
+        ))
+    })?;
     if lo >= hi || !lo.is_finite() || !hi.is_finite() {
         return Err(PlotError::Parse(format!(
             "пустой или невалидный диапазон: {lo} … {hi}"
@@ -255,9 +263,7 @@ fn tokenize(s: &str) -> Result<Vec<Token>, String> {
                         break;
                     }
                 }
-                let n: f64 = num
-                    .parse()
-                    .map_err(|_| format!("плохое число: {num:?}"))?;
+                let n: f64 = num.parse().map_err(|_| format!("плохое число: {num:?}"))?;
                 out.push(Token::Number(n));
             }
             'a'..='z' | 'A'..='Z' | '_' => {
@@ -496,7 +502,10 @@ mod tests {
     #[test]
     fn translates_simple_calls() {
         assert_eq!(translate("sin(x)").unwrap(), "calc.sin(x)");
-        assert_eq!(translate("cos(x) + sin(x)").unwrap(), "(calc.cos(x) + calc.sin(x))");
+        assert_eq!(
+            translate("cos(x) + sin(x)").unwrap(),
+            "(calc.cos(x) + calc.sin(x))"
+        );
     }
 
     #[test]
@@ -505,10 +514,7 @@ mod tests {
         assert_eq!(translate("x^2 + 1").unwrap(), "(calc.pow(x, 2) + 1)");
         assert_eq!(translate("sin(x)^2").unwrap(), "calc.pow(calc.sin(x), 2)");
         // right-assoc: 2^3^2 = 2^(3^2)
-        assert_eq!(
-            translate("2^3^2").unwrap(),
-            "calc.pow(2, calc.pow(3, 2))"
-        );
+        assert_eq!(translate("2^3^2").unwrap(), "calc.pow(2, calc.pow(3, 2))");
     }
 
     #[test]
@@ -521,7 +527,10 @@ mod tests {
     #[test]
     fn translates_unary_minus() {
         assert_eq!(translate("-x").unwrap(), "(-x)");
-        assert_eq!(translate("exp(-x^2)").unwrap(), "calc.exp((-calc.pow(x, 2)))");
+        assert_eq!(
+            translate("exp(-x^2)").unwrap(),
+            "calc.exp((-calc.pow(x, 2)))"
+        );
     }
 
     #[test]

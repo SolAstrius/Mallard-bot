@@ -196,7 +196,11 @@ impl ChabaniState {
     /// still has other participants.
     pub fn remove_participant(&mut self, user: UserId) -> Option<Chabani> {
         let id = self.by_user.remove(&user)?;
-        let now_empty = self.by_id.get_mut(&id).map(|c| c.leave(user)).unwrap_or(true);
+        let now_empty = self
+            .by_id
+            .get_mut(&id)
+            .map(|c| c.leave(user))
+            .unwrap_or(true);
         if now_empty {
             self.by_id.remove(&id)
         } else {

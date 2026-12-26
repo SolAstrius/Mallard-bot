@@ -131,15 +131,16 @@ impl PgDb {
             .create_pool(Some(Runtime::Tokio1), NoTls)
             .map_err(|e| DbError::Other(e.to_string()))?;
 
-        let client = pool.get().await.map_err(|e| DbError::Other(e.to_string()))?;
+        let client = pool
+            .get()
+            .await
+            .map_err(|e| DbError::Other(e.to_string()))?;
         client.batch_execute(SCHEMA).await?;
 
         Ok(Self { pool })
     }
 
-    async fn conn(
-        &self,
-    ) -> Result<deadpool_postgres::Object> {
+    async fn conn(&self) -> Result<deadpool_postgres::Object> {
         self.pool
             .get()
             .await
@@ -319,9 +320,25 @@ impl PgDb {
                      setweight(to_tsvector('simple', ${}), 'B') || \
                      setweight(to_tsvector('simple', ${}), 'C') || \
                      setweight(to_tsvector('simple', ${}), 'D'))",
-                    p, p+1, p+2, p+3, p+4, p+5, p+6, p+7, p+8, p+9, p+10, p+11, p+12, p+13,
+                    p,
+                    p + 1,
+                    p + 2,
+                    p + 3,
+                    p + 4,
+                    p + 5,
+                    p + 6,
+                    p + 7,
+                    p + 8,
+                    p + 9,
+                    p + 10,
+                    p + 11,
+                    p + 12,
+                    p + 13,
                     // tsvector weights: A=attr_name, B=pname, C=main_program, D=description
-                    p, p+1, p+5, p+3,
+                    p,
+                    p + 1,
+                    p + 5,
+                    p + 3,
                 ));
                 param_idx += 14;
 
@@ -387,9 +404,13 @@ impl PgDb {
                     "(${}, ${}, ${}, ${}, \
                      setweight(to_tsvector('simple', ${}), 'A') || \
                      setweight(to_tsvector('simple', ${}), 'D'))",
-                    p, p+1, p+2, p+3,
+                    p,
+                    p + 1,
+                    p + 2,
+                    p + 3,
                     // A=name, D=description
-                    p, p+3,
+                    p,
+                    p + 3,
                 ));
                 param_idx += 4;
 
@@ -406,11 +427,7 @@ impl PgDb {
         Ok(rows.len())
     }
 
-    pub async fn search_nix_packages(
-        &self,
-        query: &str,
-        limit: i64,
-    ) -> Result<Vec<NixPkgRow>> {
+    pub async fn search_nix_packages(&self, query: &str, limit: i64) -> Result<Vec<NixPkgRow>> {
         let c = self.conn().await?;
         let raw = query.trim().to_string();
         let rows = c
@@ -433,11 +450,7 @@ impl PgDb {
         Ok(rows.iter().map(pkg_from_row).collect())
     }
 
-    pub async fn search_nix_options(
-        &self,
-        query: &str,
-        limit: i64,
-    ) -> Result<Vec<NixOptRow>> {
+    pub async fn search_nix_options(&self, query: &str, limit: i64) -> Result<Vec<NixOptRow>> {
         let c = self.conn().await?;
         let raw = query.trim().to_string();
         let prefix = format!("{}%", raw);
@@ -466,11 +479,7 @@ impl PgDb {
             .collect())
     }
 
-    pub async fn search_nix_programs(
-        &self,
-        binary: &str,
-        limit: i64,
-    ) -> Result<Vec<NixPkgRow>> {
+    pub async fn search_nix_programs(&self, binary: &str, limit: i64) -> Result<Vec<NixPkgRow>> {
         let c = self.conn().await?;
         let rows = c
             .query(

@@ -435,11 +435,7 @@ impl SqliteDb {
         .map_err(|e| DbError::Other(e.to_string()))?
     }
 
-    pub async fn search_nix_packages(
-        &self,
-        query: &str,
-        limit: i64,
-    ) -> DbResult<Vec<NixPkgRow>> {
+    pub async fn search_nix_packages(&self, query: &str, limit: i64) -> DbResult<Vec<NixPkgRow>> {
         let conn = self.conn.clone();
         let q = fts_phrase(query);
         let raw = query.trim().to_string();
@@ -471,11 +467,7 @@ impl SqliteDb {
         .map_err(|e| DbError::Other(e.to_string()))?
     }
 
-    pub async fn search_nix_options(
-        &self,
-        query: &str,
-        limit: i64,
-    ) -> DbResult<Vec<NixOptRow>> {
+    pub async fn search_nix_options(&self, query: &str, limit: i64) -> DbResult<Vec<NixOptRow>> {
         let conn = self.conn.clone();
         let q = fts_phrase(query);
         tokio::task::spawn_blocking(move || {
@@ -506,11 +498,7 @@ impl SqliteDb {
     /// Lookup packages that provide `binary` as their mainProgram, falling
     /// back to attr_name / pname matches (covers the common "binary == package
     /// name" case).
-    pub async fn search_nix_programs(
-        &self,
-        binary: &str,
-        limit: i64,
-    ) -> DbResult<Vec<NixPkgRow>> {
+    pub async fn search_nix_programs(&self, binary: &str, limit: i64) -> DbResult<Vec<NixPkgRow>> {
         let conn = self.conn.clone();
         let b = binary.to_string();
         tokio::task::spawn_blocking(move || {
@@ -544,8 +532,8 @@ impl SqliteDb {
         let doc_hash = doc_hash.to_string();
         tokio::task::spawn_blocking(move || {
             let conn = conn.blocking_lock();
-            let mut stmt = conn
-                .prepare("SELECT file_ids_json FROM render_cache WHERE doc_hash = ?1")?;
+            let mut stmt =
+                conn.prepare("SELECT file_ids_json FROM render_cache WHERE doc_hash = ?1")?;
             let mut rows = stmt.query(rusqlite::params![doc_hash])?;
             let Some(row) = rows.next()? else {
                 return Ok(None);
@@ -567,11 +555,7 @@ impl SqliteDb {
         .map_err(|e| DbError::Other(e.to_string()))?
     }
 
-    pub async fn render_cache_put(
-        &self,
-        doc_hash: &str,
-        file_ids: &[String],
-    ) -> DbResult<()> {
+    pub async fn render_cache_put(&self, doc_hash: &str, file_ids: &[String]) -> DbResult<()> {
         let conn = self.conn.clone();
         let doc_hash = doc_hash.to_string();
         let json = serde_json::to_string(file_ids).unwrap_or_else(|_| "[]".to_string());
@@ -640,12 +624,7 @@ impl SqliteDb {
 
     // ---------- per-chat feature toggles ----------
 
-    pub async fn feature_set(
-        &self,
-        chat_id: i64,
-        feature: &str,
-        value: &str,
-    ) -> DbResult<()> {
+    pub async fn feature_set(&self, chat_id: i64, feature: &str, value: &str) -> DbResult<()> {
         let conn = self.conn.clone();
         let feature = feature.to_string();
         let value = value.to_string();
@@ -665,10 +644,7 @@ impl SqliteDb {
     /// All rules (pattern, value) for a chat. Used by the hierarchical
     /// resolver in [`crate::features`]. Values are strings; the registry
     /// declares the type and the resolver parses on read.
-    pub async fn feature_rules_for_chat(
-        &self,
-        chat_id: i64,
-    ) -> DbResult<Vec<(String, String)>> {
+    pub async fn feature_rules_for_chat(&self, chat_id: i64) -> DbResult<Vec<(String, String)>> {
         let conn = self.conn.clone();
         tokio::task::spawn_blocking(move || {
             let conn = conn.blocking_lock();
@@ -693,11 +669,7 @@ impl SqliteDb {
     /// Delete every rule whose pattern starts with `<prefix>.`, plus an
     /// exact match on `<prefix>` itself. Backs `/feature <prefix>.** reset`.
     /// Returns the number of rows removed.
-    pub async fn feature_clear_prefix(
-        &self,
-        chat_id: i64,
-        prefix: &str,
-    ) -> DbResult<usize> {
+    pub async fn feature_clear_prefix(&self, chat_id: i64, prefix: &str) -> DbResult<usize> {
         let conn = self.conn.clone();
         let exact = prefix.to_string();
         let like = format!("{prefix}.%");

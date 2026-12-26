@@ -231,10 +231,12 @@ fn dispatch_series(inner: &str) -> Result<Atom, SymError> {
         Atom::num(0)
     };
     let depth_n: u64 = if parts.len() >= 4 {
-        parts[3]
-            .trim()
-            .parse::<u64>()
-            .map_err(|_| SymError::Eval(format!("series: глубина должна быть числом, не {:?}", parts[3].trim())))?
+        parts[3].trim().parse::<u64>().map_err(|_| {
+            SymError::Eval(format!(
+                "series: глубина должна быть числом, не {:?}",
+                parts[3].trim()
+            ))
+        })?
     } else {
         5
     };
@@ -390,7 +392,10 @@ mod tests {
 
         // Replace — wildcards via Symbolica's _-suffix convention.
         let out = run("replace(f(1,2,x) + f(1,2,3), f(1,2,y_), f(1,2,y_+1))");
-        assert!(out.contains("f(1,2,") || out.contains("f(1, 2,"), "replace: {out}");
+        assert!(
+            out.contains("f(1,2,") || out.contains("f(1, 2,"),
+            "replace: {out}"
+        );
 
         // Simplify — together + expand normalizes.
         let out = run("simplify(1/x + 1/y)");
