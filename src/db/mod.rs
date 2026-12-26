@@ -72,6 +72,21 @@ pub struct NixOptRow {
     pub description: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct MusicLinkRecord {
+    pub chat_id: i64,
+    pub message_id: i64,
+    pub user_id: Option<i64>,
+    pub source_url: String,
+    pub source_host: String,
+    pub service: String,
+    pub songlink_url: Option<String>,
+    pub entity_unique_id: Option<String>,
+    pub status: String,
+    pub error: Option<String>,
+    pub created_at: i64,
+}
+
 #[derive(Clone)]
 pub enum Db {
     Sqlite(SqliteDb),
@@ -165,6 +180,10 @@ impl Db {
 
     pub async fn feature_clear(&self, chat_id: i64, feature: &str) -> Result<(), DbError> {
         match self { Self::Sqlite(s) => s.feature_clear(chat_id, feature).await, Self::Postgres(p) => p.feature_clear(chat_id, feature).await }
+    }
+
+    pub async fn insert_music_link(&self, record: MusicLinkRecord) -> Result<(), DbError> {
+        match self { Self::Sqlite(s) => s.insert_music_link(record).await, Self::Postgres(p) => p.insert_music_link(record).await }
     }
 
     pub async fn touch_chat_member(&self, user_id: i64, chat_id: i64, user_name: String, now_unix: i64) -> Result<(), DbError> {

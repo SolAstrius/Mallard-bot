@@ -4,7 +4,7 @@ use std::sync::Arc;
 use rusqlite::Connection;
 use tokio::sync::Mutex;
 
-use super::{ChabaniRow, NixPkgRow, NixOptRow, DbError};
+use super::{ChabaniRow, DbError, MusicLinkRecord, NixOptRow, NixPkgRow};
 
 type DbResult<T> = std::result::Result<T, DbError>;
 
@@ -177,6 +177,24 @@ CREATE TABLE IF NOT EXISTS user_membership (
 
 CREATE INDEX IF NOT EXISTS idx_user_membership_user
     ON user_membership(user_id);
+
+CREATE TABLE IF NOT EXISTS music_links (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id          INTEGER NOT NULL,
+    message_id       INTEGER NOT NULL,
+    user_id          INTEGER,
+    source_url       TEXT    NOT NULL,
+    source_host      TEXT    NOT NULL,
+    service          TEXT    NOT NULL,
+    songlink_url     TEXT,
+    entity_unique_id TEXT,
+    status           TEXT    NOT NULL,
+    error            TEXT,
+    created_at       INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_music_links_chat_created
+    ON music_links(chat_id, created_at DESC);
 
 -- Legacy per-user opt-in for the original gossip prototype. No longer read
 -- or written; replaced by per-chat `cha_chat_settings.tea_aware`. Kept so
@@ -704,6 +722,35 @@ impl SqliteDb {
             conn.execute(
                 "DELETE FROM chat_features WHERE chat_id = ?1 AND feature = ?2",
                 rusqlite::params![chat_id, feature],
+            )?;
+            Ok::<_, DbError>(())
+        })
+        .await
+        .map_err(|e| DbError::Other(e.to_string()))?
+    }
+
+    pub async fn insert_music_link(&self, record: MusicLinkRecord) -> DbResult<()> {
+        let conn = self.conn.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = conn.blocking_lock();
+            conn.execute(
+                "INSERT INTO music_links
+                 (chat_id, message_id, user_id, source_url, source_host, service,
+                  songlink_url, entity_unique_id, status, error, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                rusqlite::params![
+                    record.chat_id,
+                    record.message_id,
+                    record.user_id,
+                    record.source_url,
+                    record.source_host,
+                    record.service,
+                    record.songlink_url,
+                    record.entity_unique_id,
+                    record.status,
+                    record.error,
+                    record.created_at,
+                ],
             )?;
             Ok::<_, DbError>(())
         })

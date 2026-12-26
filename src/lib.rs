@@ -13,6 +13,7 @@ pub mod math;
 pub mod imaging;
 pub mod mallard;
 pub mod mask;
+pub mod music_links;
 pub mod nixsearch;
 pub mod nixstatus;
 pub mod plot;

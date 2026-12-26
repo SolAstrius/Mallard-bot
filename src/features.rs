@@ -85,6 +85,7 @@ pub const FEATURES: &[FeatureDef] = &[
     FeatureDef { path: "ambient.typst.fenced", default: "off", ty: TypeSpec::Bool },
     FeatureDef { path: "ambient.latex.fenced", default: "off", ty: TypeSpec::Bool },
     FeatureDef { path: "ambient.math.dollar",  default: "off", ty: TypeSpec::Bool },
+    FeatureDef { path: "ambient.music_links",  default: "on",  ty: TypeSpec::Bool },
 
     // ---- ambient: text-keyword triggers ----
     // Per-keyword bools. To turn off the whole group at once:

@@ -19,6 +19,7 @@ use crate::exceptions::{ProcessingError, ProcessingErrorKind};
 use crate::imaging::{image_to_emoji, image_to_sticker, FilePreprocessType};
 use crate::mask::Mask;
 use crate::mallard::{self, MatchMode, Mallard};
+use crate::music_links::{self, SonglinkConfig};
 use crate::quote::render_quote;
 use crate::responses::ResponseType;
 use crate::stickerpack::{PackKind, StickerPack};
@@ -37,6 +38,8 @@ pub struct BotConfig {
     /// hosted api.telegram.org; up to 2 GB when pointing at a
     /// self-hosted Bot API server via `TG_API_URL`.
     pub download_max_bytes: u32,
+    pub music_link_client: reqwest::Client,
+    pub songlink: SonglinkConfig,
 }
 
 #[derive(BotCommands, Clone)]
@@ -534,6 +537,14 @@ async fn handle_text(
         });
 
     let response = pick_ambient_response(&text, &rules, &mallard).await;
+    if features::parse_bool(&features::resolve(&rules, "ambient.music_links").0).unwrap_or(true)
+        && is_directed_to_bot(&msg, &config.bot_username)
+        && handle_music_link(&bot, &msg, &text, &config).await?
+    {
+        return Ok(());
+    }
+
+    let response = response;
     let Some((reply_text, reply_type, quote)) = response else {
         return Ok(());
     };
