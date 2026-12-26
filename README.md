@@ -17,6 +17,21 @@ You can also use following parameters with `/qva`:
 * `j` — if provided converts video into emoji (quick reaction) compatible format.
 * For example `/qva s5 e7 x2.5 r` will crop video from 00:05—00:07, invert it and speed it up by two times.
 
-Two add sticker to your sticker pack use [stickerpack creation bot](https://t.me/fStikBot).
+Reply `/keep` to a sticker to add it to the chat's own pack. `/snap` and `/qva` results go to a shared pack that only holds the latest 100.
 
 ![/qva example gif](media/example.gif)
+
+## Replies
+* `/teach word → reply` teaches the chat a reply; `/teach 1/5 word → reply` answers one time in five. Reply to a sticker or voice message with `/teach word` to answer with it. `/forget word` undoes it.
+* Built-in replies live in [content/triggers.toml](content/triggers.toml). Each has a `rate` (`rate = 40` answers one message in 40) and can be limited to hours and weekdays.
+* `/triggers test <text>` shows what would answer and why. `/triggers test @03:00 @fri <text>` tests another moment.
+
+## Music
+* Spotify, Apple Music and Yandex Music links get a song.link page when addressed to the bot; `/feature ambient.music_links.all on` answers all of them.
+* `/music` lists the week's tracks; `/feature music.digest on` posts the list every Sunday at 19:00.
+
+## Watches
+* `/watch dns example.com MX` and `/watch nix nixos-unstable` post to the chat when the record or channel changes. `/unwatch <number>` stops.
+
+# Tests
+`cargo test -- --test-threads=1`. Set `MALLARD_TEST_DATABASE_URL` to an empty Postgres database to run the storage tests there too; `--include-ignored` adds live lookups.

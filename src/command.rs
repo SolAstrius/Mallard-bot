@@ -76,6 +76,18 @@ pub enum Command {
     Binwalk,
     #[command(description = "EXIF / метаданные файла в ответ: /exif")]
     Exif,
+    #[command(description = "положить стикер из ответа в пак этого чата: /keep [эмодзи]")]
+    Keep(String),
+    #[command(description = "научить отвечать: /teach слово → ответ")]
+    Teach(String),
+    #[command(description = "забыть выученное: /forget слово")]
+    Forget(String),
+    #[command(description = "музыка, которой делились за неделю")]
+    Music,
+    #[command(description = "следить за DNS или каналом Nix: /watch dns example.com MX")]
+    Watch(String),
+    #[command(description = "перестать следить: /unwatch 1")]
+    Unwatch(String),
     #[command(description = "на что кряква ответит и почему: /triggers test <текст>")]
     Triggers(String),
     #[command(hide)]

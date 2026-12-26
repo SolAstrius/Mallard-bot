@@ -122,7 +122,48 @@ impl StickerPack {
         format: StickerFormat,
         emojis: Vec<String>,
     ) -> Result<Sticker, ProcessingError> {
-        let name = self.name_for(kind);
+        let sticker_type = match kind {
+            PackKind::Regular => StickerType::Regular,
+            PackKind::CustomEmoji => StickerType::CustomEmoji,
+        };
+        let set = self
+            .add_to_set(
+                bot,
+                &self.name_for(kind),
+                Self::title_for(kind),
+                sticker_type,
+                (bytes, format),
+                emojis,
+            )
+            .await?;
+        let last = set
+            .stickers
+            .last()
+            .cloned()
+            .ok_or_else(|| ProcessingError::of(ProcessingErrorKind::Unexpected))?;
+
+        let keep = Self::keep_last(kind);
+        if set.stickers.len() > keep {
+            let drop = set.stickers.len() - keep;
+            for s in &set.stickers[..drop] {
+                let _ = bot.delete_sticker_from_set(s.file.id.0.clone()).await;
+            }
+        }
+
+        Ok(last)
+    }
+
+    /// Add one sticker to the set `name`, creating the set if needed, and
+    /// return the set as it is afterwards. Nothing is pruned here.
+    pub async fn add_to_set(
+        &self,
+        bot: &Bot,
+        name: &str,
+        title: &str,
+        sticker_type: StickerType,
+        (bytes, format): (Vec<u8>, StickerFormat),
+        emojis: Vec<String>,
+    ) -> Result<StickerSet, ProcessingError> {
         let suffix = match format {
             StickerFormat::Static => "png",
             StickerFormat::Video => "webm",
@@ -143,19 +184,15 @@ impl StickerPack {
         };
 
         let add_result = bot
-            .add_sticker_to_set(self.admin_user_id, name.clone(), sticker.clone())
+            .add_sticker_to_set(self.admin_user_id, name.to_string(), sticker.clone())
             .await;
 
         if let Err(RequestError::Api(ApiError::InvalidStickersSet)) = &add_result {
-            log::info!("creating sticker pack {name} ({:?})", kind);
-            let sticker_type = match kind {
-                PackKind::Regular => StickerType::Regular,
-                PackKind::CustomEmoji => StickerType::CustomEmoji,
-            };
+            log::info!("creating sticker pack {name} ({sticker_type:?})");
             bot.create_new_sticker_set(
                 self.admin_user_id,
-                name.clone(),
-                Self::title_for(kind).to_string(),
+                name.to_string(),
+                title.to_string(),
                 [sticker],
             )
             .sticker_type(sticker_type)
@@ -173,26 +210,11 @@ impl StickerPack {
             ));
         }
 
-        let set: StickerSet = bot.get_sticker_set(name.clone()).await.map_err(|e| {
+        bot.get_sticker_set(name.to_string()).await.map_err(|e| {
             ProcessingError::new(
                 ProcessingErrorKind::Unexpected,
                 format!("getStickerSet ({name}): {e}"),
             )
-        })?;
-        let last = set
-            .stickers
-            .last()
-            .cloned()
-            .ok_or_else(|| ProcessingError::of(ProcessingErrorKind::Unexpected))?;
-
-        let keep = Self::keep_last(kind);
-        if set.stickers.len() > keep {
-            let drop = set.stickers.len() - keep;
-            for s in &set.stickers[..drop] {
-                let _ = bot.delete_sticker_from_set(s.file.id.0.clone()).await;
-            }
-        }
-
-        Ok(last)
+        })
     }
 }

@@ -3,7 +3,10 @@ use std::collections::HashSet;
 use deadpool_postgres::{Config, Pool, Runtime};
 use tokio_postgres::NoTls;
 
-use super::{ChabaniRow, DbError, MusicLinkRecord, NixOptRow, NixPkgRow};
+use super::{
+    ChabaniRow, ChatPack, DbError, MusicLinkRecord, MusicShare, NixOptRow, NixPkgRow, TaughtReply,
+    Watch,
+};
 
 type Result<T> = std::result::Result<T, DbError>;
 
@@ -119,6 +122,45 @@ CREATE TABLE IF NOT EXISTS music_links (
 
 CREATE INDEX IF NOT EXISTS idx_music_links_chat_created
     ON music_links(chat_id, created_at DESC);
+
+ALTER TABLE music_links ADD COLUMN IF NOT EXISTS title TEXT;
+
+CREATE TABLE IF NOT EXISTS chat_packs (
+    chat_id    BIGINT PRIMARY KEY,
+    name       TEXT   NOT NULL,
+    title      TEXT   NOT NULL,
+    created_at BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS taught_replies (
+    id         BIGSERIAL PRIMARY KEY,
+    chat_id    BIGINT NOT NULL,
+    phrase     TEXT   NOT NULL,
+    reply      TEXT   NOT NULL,
+    kind       TEXT   NOT NULL,
+    rate       BIGINT NOT NULL DEFAULT 1,
+    user_id    BIGINT NOT NULL,
+    created_at BIGINT NOT NULL,
+    UNIQUE (chat_id, phrase, reply)
+);
+
+CREATE TABLE IF NOT EXISTS music_digests (
+    chat_id BIGINT PRIMARY KEY,
+    sent_at BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS watches (
+    id            BIGSERIAL PRIMARY KEY,
+    chat_id       BIGINT NOT NULL,
+    kind          TEXT   NOT NULL,
+    target        TEXT   NOT NULL,
+    record_type   TEXT   NOT NULL,
+    last_value    TEXT   NOT NULL,
+    pending_value TEXT,
+    user_id       BIGINT NOT NULL,
+    created_at    BIGINT NOT NULL,
+    UNIQUE (chat_id, kind, target, record_type)
+);
 ";
 
 impl PgDb {
@@ -634,8 +676,8 @@ impl PgDb {
         c.execute(
             "INSERT INTO music_links
              (chat_id, message_id, user_id, source_url, source_host, service,
-              songlink_url, entity_unique_id, status, error, created_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+              songlink_url, entity_unique_id, status, error, created_at, title)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
             &[
                 &record.chat_id,
                 &record.message_id,
@@ -648,9 +690,243 @@ impl PgDb {
                 &record.status,
                 &record.error,
                 &record.created_at,
+                &record.title,
             ],
         )
         .await?;
+        Ok(())
+    }
+
+    pub async fn music_since(&self, chat_id: i64, since: i64) -> Result<Vec<MusicShare>> {
+        let c = self.conn().await?;
+        let rows = c
+            .query(
+                "SELECT m.title, m.songlink_url, u.user_name
+                 FROM music_links m
+                 LEFT JOIN user_membership u
+                   ON u.user_id = m.user_id AND u.chat_id = m.chat_id
+                 WHERE m.chat_id = $1 AND m.created_at >= $2
+                   AND m.songlink_url IS NOT NULL
+                 ORDER BY m.created_at, m.id",
+                &[&chat_id, &since],
+            )
+            .await?;
+        Ok(rows
+            .iter()
+            .map(|r| MusicShare {
+                title: r.get(0),
+                songlink_url: r.get(1),
+                user_name: r.get(2),
+            })
+            .collect())
+    }
+
+    pub async fn chats_with_rules(&self) -> Result<Vec<i64>> {
+        let c = self.conn().await?;
+        let rows = c
+            .query("SELECT DISTINCT chat_id FROM chat_features", &[])
+            .await?;
+        Ok(rows.iter().map(|r| r.get(0)).collect())
+    }
+
+    pub async fn digest_sent_at(&self, chat_id: i64) -> Result<Option<i64>> {
+        let c = self.conn().await?;
+        let row = c
+            .query_opt(
+                "SELECT sent_at FROM music_digests WHERE chat_id = $1",
+                &[&chat_id],
+            )
+            .await?;
+        Ok(row.map(|r| r.get(0)))
+    }
+
+    pub async fn digest_mark_sent(&self, chat_id: i64, now: i64) -> Result<()> {
+        let c = self.conn().await?;
+        c.execute(
+            "INSERT INTO music_digests(chat_id, sent_at) VALUES($1, $2)
+             ON CONFLICT(chat_id) DO UPDATE SET sent_at = EXCLUDED.sent_at",
+            &[&chat_id, &now],
+        )
+        .await?;
+        Ok(())
+    }
+
+    // ---------- chat sticker packs ----------
+
+    pub async fn chat_pack(&self, chat_id: i64) -> Result<Option<ChatPack>> {
+        let c = self.conn().await?;
+        let row = c
+            .query_opt(
+                "SELECT name, title FROM chat_packs WHERE chat_id = $1",
+                &[&chat_id],
+            )
+            .await?;
+        Ok(row.map(|r| ChatPack {
+            name: r.get(0),
+            title: r.get(1),
+        }))
+    }
+
+    pub async fn chat_pack_create(
+        &self,
+        chat_id: i64,
+        name: &str,
+        title: &str,
+        now: i64,
+    ) -> Result<()> {
+        let c = self.conn().await?;
+        c.execute(
+            "INSERT INTO chat_packs(chat_id, name, title, created_at) VALUES($1, $2, $3, $4)
+             ON CONFLICT(chat_id) DO NOTHING",
+            &[&chat_id, &name, &title, &now],
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn chat_pack_rename(&self, chat_id: i64, title: &str) -> Result<()> {
+        let c = self.conn().await?;
+        c.execute(
+            "UPDATE chat_packs SET title = $2 WHERE chat_id = $1",
+            &[&chat_id, &title],
+        )
+        .await?;
+        Ok(())
+    }
+
+    // ---------- taught replies ----------
+
+    pub async fn teach(&self, chat_id: i64, reply: &TaughtReply, now: i64) -> Result<()> {
+        let c = self.conn().await?;
+        c.execute(
+            "INSERT INTO taught_replies
+                 (chat_id, phrase, reply, kind, rate, user_id, created_at)
+                 VALUES($1, $2, $3, $4, $5, $6, $7)
+                 ON CONFLICT(chat_id, phrase, reply) DO UPDATE SET rate = EXCLUDED.rate",
+            &[
+                &chat_id,
+                &reply.phrase,
+                &reply.reply,
+                &reply.kind,
+                &reply.rate,
+                &reply.user_id,
+                &now,
+            ],
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn taught(&self, chat_id: i64) -> Result<Vec<TaughtReply>> {
+        let c = self.conn().await?;
+        let rows = c
+            .query(
+                "SELECT phrase, reply, kind, rate, user_id FROM taught_replies
+                 WHERE chat_id = $1 ORDER BY id",
+                &[&chat_id],
+            )
+            .await?;
+        Ok(rows
+            .iter()
+            .map(|r| TaughtReply {
+                phrase: r.get(0),
+                reply: r.get(1),
+                kind: r.get(2),
+                rate: r.get(3),
+                user_id: r.get(4),
+            })
+            .collect())
+    }
+
+    pub async fn forget(&self, chat_id: i64, phrase: &str, author: Option<i64>) -> Result<usize> {
+        let c = self.conn().await?;
+        let n = c
+            .execute(
+                "DELETE FROM taught_replies
+                 WHERE chat_id = $1 AND phrase = $2 AND ($3::BIGINT IS NULL OR user_id = $3)",
+                &[&chat_id, &phrase, &author],
+            )
+            .await?;
+        Ok(n as usize)
+    }
+
+    // ---------- watches ----------
+
+    pub async fn watch_add(&self, watch: &Watch, user_id: i64, now: i64) -> Result<bool> {
+        let c = self.conn().await?;
+        let n = c
+            .execute(
+                "INSERT INTO watches
+                 (chat_id, kind, target, record_type, last_value, user_id, created_at)
+                 VALUES($1, $2, $3, $4, $5, $6, $7)
+                 ON CONFLICT(chat_id, kind, target, record_type) DO NOTHING",
+                &[
+                    &watch.chat_id,
+                    &watch.kind,
+                    &watch.target,
+                    &watch.record_type,
+                    &watch.last_value,
+                    &user_id,
+                    &now,
+                ],
+            )
+            .await?;
+        Ok(n > 0)
+    }
+
+    pub async fn watches(&self, chat_id: Option<i64>) -> Result<Vec<Watch>> {
+        let c = self.conn().await?;
+        let rows = c
+            .query(
+                "SELECT id, chat_id, kind, target, record_type, last_value, pending_value
+                 FROM watches WHERE $1::BIGINT IS NULL OR chat_id = $1 ORDER BY id",
+                &[&chat_id],
+            )
+            .await?;
+        Ok(rows
+            .iter()
+            .map(|r| Watch {
+                id: r.get(0),
+                chat_id: r.get(1),
+                kind: r.get(2),
+                target: r.get(3),
+                record_type: r.get(4),
+                last_value: r.get(5),
+                pending_value: r.get(6),
+            })
+            .collect())
+    }
+
+    pub async fn watch_update(
+        &self,
+        id: i64,
+        last_value: &str,
+        pending_value: Option<&str>,
+    ) -> Result<()> {
+        let c = self.conn().await?;
+        c.execute(
+            "UPDATE watches SET last_value = $2, pending_value = $3 WHERE id = $1",
+            &[&id, &last_value, &pending_value],
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn watch_remove(&self, chat_id: i64, id: i64) -> Result<bool> {
+        let c = self.conn().await?;
+        let n = c
+            .execute(
+                "DELETE FROM watches WHERE chat_id = $1 AND id = $2",
+                &[&chat_id, &id],
+            )
+            .await?;
+        Ok(n > 0)
+    }
+
+    pub async fn watch_remove_chat(&self, chat_id: i64) -> Result<()> {
+        let c = self.conn().await?;
+        c.execute("DELETE FROM watches WHERE chat_id = $1", &[&chat_id])
+            .await?;
         Ok(())
     }
 

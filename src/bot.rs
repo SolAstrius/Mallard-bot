@@ -23,6 +23,7 @@ use crate::music_links::{self, SonglinkConfig};
 use crate::quote::render_quote;
 use crate::responses::ResponseType;
 use crate::stickerpack::{PackKind, StickerPack};
+use crate::teach;
 use crate::triggers;
 use crate::video::{video_to_emoji, video_to_sticker, VideoPreprocess};
 
@@ -305,6 +306,17 @@ const HELP_MUSIC: &str =
 В группах кряква отвечает, если её упомянуть или ответить на её сообщение.\n\
 * /feature ambient.music_links.all on — отвечать на каждую музыкальную ссылку в чате.\n\
 * /feature ambient.music_links off — не отвечать совсем.\n\
+* /music — чем делились за неделю.\n\
+* /feature music.digest on — присылать это каждое воскресенье в 19:00. Кряква начнёт запоминать все музыкальные ссылки чата.\n\
+кря-кря.";
+
+const HELP_KEEP: &str = "/keep — пак стикеров этого чата.\n\
+* /keep в ответ на стикер — положить его в пак. /keep 🦆 — со своим эмодзи.\n\
+* /keep — ссылка на пак.\n\
+* /keep title <название> — переименовать (админы чата).\n\
+* /keep drop в ответ на стикер из пака — убрать (админы чата).\n\
+Подходят и результаты /snap и /qva: сами они живут в общем паке, откуда старые стикеры пропадают.\n\
+Пак и его название видны всем, у кого есть ссылка.\n\
 кря-кря.";
 
 fn help_for(query: &str) -> String {
@@ -339,6 +351,9 @@ fn help_for(query: &str) -> String {
         "theme" | "dark" => HELP_THEME.to_string(),
         "triggers" => HELP_TRIGGERS.to_string(),
         "music" => HELP_MUSIC.to_string(),
+        "keep" => HELP_KEEP.to_string(),
+        "teach" | "forget" => teach::HELP.to_string(),
+        "watch" | "unwatch" => crate::watches::HELP.to_string(),
         other => format!(
             "Не ква, не знаю такой команды ({other:?}). \
              Кряква умеет: /snap, /qva, /emoji, /id, /roll, /pick, /horoscope."
@@ -417,7 +432,7 @@ fn describe_media(reply: &Message) -> &'static str {
     }
 }
 
-async fn download_file(bot: &Bot, file_id: FileId) -> anyhow::Result<Vec<u8>> {
+pub(crate) async fn download_file(bot: &Bot, file_id: FileId) -> anyhow::Result<Vec<u8>> {
     let file = bot.get_file(file_id).await?;
     // Self-hosted telegram-bot-api in --local mode returns absolute
     // filesystem paths in `file.path` and stores the file on disk for us
@@ -491,11 +506,15 @@ async fn handle_text(
         });
 
     let flag = |path| features::parse_bool(&features::resolve(&rules, path).0);
-    if flag("ambient.music_links").unwrap_or(true)
+    let answer_music = flag("ambient.music_links").unwrap_or(true)
         && (flag("ambient.music_links.all").unwrap_or(false)
-            || is_directed_to_bot(&msg, &config.bot_username))
-        && handle_music_link(&bot, &msg, &text, &config).await?
+            || is_directed_to_bot(&msg, &config.bot_username));
+    if (answer_music || crate::digest::enabled(&rules))
+        && handle_music_link(&bot, &msg, &text, &config, answer_music).await?
     {
+        return Ok(());
+    }
+    if flag("ambient.taught").unwrap_or(true) && handle_taught(&bot, &msg, &text, &config).await? {
         return Ok(());
     }
 
@@ -577,14 +596,55 @@ fn mentions_username(text: &str, username: &str) -> bool {
         .any(|name| !name.is_empty() && name.eq_ignore_ascii_case(username))
 }
 
-/// Reply with the song.link page for the first streaming link in `text`.
-/// Returns `false` when there is no such link or it can't be resolved, so
-/// the ambient pipeline still gets its turn.
+/// Answer with something the chat taught the bot. Returns whether it did.
+async fn handle_taught(
+    bot: &Bot,
+    msg: &Message,
+    text: &str,
+    config: &BotConfig,
+) -> anyhow::Result<bool> {
+    let taught = match config.db.taught(msg.chat.id.0).await {
+        Ok(t) => t,
+        Err(e) => {
+            log::warn!("taught({}): {e}", msg.chat.id);
+            return Ok(false);
+        }
+    };
+    let Some((hit, (start, end))) = teach::pick(&taught, text, &mut rand::thread_rng()) else {
+        return Ok(false);
+    };
+    let mut rp = reply_params(msg);
+    if let Some(quote) = text.get(start..end) {
+        rp.quote = Some(quote.to_string());
+        rp.quote_position = Some(triggers::utf16_offset(text, start));
+    }
+    let chat = msg.chat.id;
+    let file = || InputFile::file_id(FileId(hit.reply.clone()));
+    match hit.kind.as_str() {
+        teach::STICKER => {
+            bot.send_sticker(chat, file()).reply_parameters(rp).await?;
+        }
+        teach::VOICE => {
+            bot.send_voice(chat, file()).reply_parameters(rp).await?;
+        }
+        _ => {
+            bot.send_message(chat, hit.reply.clone())
+                .reply_parameters(rp)
+                .await?;
+        }
+    }
+    Ok(true)
+}
+
+/// Look up the first streaming link in `text`, record it for the digest and,
+/// if `answer`, reply with its song.link page. Returns whether it replied,
+/// so the ambient pipeline still gets its turn otherwise.
 async fn handle_music_link(
     bot: &Bot,
     msg: &Message,
     text: &str,
     config: &BotConfig,
+    answer: bool,
 ) -> anyhow::Result<bool> {
     let Some(link) = music_links::first_music_link(text) else {
         return Ok(false);
@@ -612,10 +672,8 @@ async fn handle_music_link(
         entity_unique_id: found.as_ref().and_then(|r| r.entity_unique_id.clone()),
         status: if found.is_some() { "ok" } else { "error" }.to_string(),
         error: error.clone(),
-        created_at: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0),
+        title: found.as_ref().and_then(|r| r.title.clone()),
+        created_at: now_unix(),
     };
     if let Err(e) = config.db.insert_music_link(record).await {
         log::warn!("insert_music_link failed: {e}");
@@ -629,6 +687,9 @@ async fn handle_music_link(
         );
         return Ok(false);
     };
+    if !answer {
+        return Ok(false);
+    }
     bot.send_message(msg.chat.id, found.page_url)
         .reply_parameters(reply_params(msg))
         .await?;
@@ -637,6 +698,14 @@ async fn handle_music_link(
 
 // Ambient pipeline now lives in `crate::triggers::scan`. The legacy
 // `pick_ambient_response` / `utf16_offset` helpers moved into the engine.
+
+/// Send a command's text answer as a reply, within Telegram's size limit.
+async fn answer(bot: &Bot, msg: &Message, body: anyhow::Result<String>) -> anyhow::Result<()> {
+    bot.send_message(msg.chat.id, truncate_chars(&body?, 4000))
+        .reply_parameters(reply_params(msg))
+        .await?;
+    Ok(())
+}
 
 async fn handle_command(
     bot: Bot,
@@ -678,6 +747,12 @@ async fn handle_command(
         Command::File => "file".to_string(),
         Command::Binwalk => "binwalk".to_string(),
         Command::Exif => "exif".to_string(),
+        Command::Keep(r) => format!("keep {r}").trim().to_string(),
+        Command::Teach(_) => "teach".to_string(),
+        Command::Forget(r) => format!("forget {r}").trim().to_string(),
+        Command::Music => "music".to_string(),
+        Command::Watch(r) => format!("watch {r}").trim().to_string(),
+        Command::Unwatch(r) => format!("unwatch {r}").trim().to_string(),
         Command::Triggers(r) => format!("triggers {r}").trim().to_string(),
         Command::Reload => "reload".to_string(),
     };
@@ -725,7 +800,31 @@ async fn handle_command(
         Command::File => handle_file_inspect(&bot, &msg, &config, FileInspect::Summary).await,
         Command::Binwalk => handle_file_inspect(&bot, &msg, &config, FileInspect::Binwalk).await,
         Command::Exif => handle_file_inspect(&bot, &msg, &config, FileInspect::Exif).await,
-        Command::Triggers(rest) => handle_triggers(&bot, &msg, &rest, &config).await,
+        Command::Keep(rest) => {
+            let reply = crate::keep::handle(&bot, &msg, rest.trim(), &config).await;
+            answer(&bot, &msg, reply).await
+        }
+        Command::Teach(rest) => {
+            let reply = teach::handle_teach(&msg, rest.trim(), &config).await;
+            answer(&bot, &msg, reply).await
+        }
+        Command::Forget(rest) => {
+            let reply = teach::handle_forget(&bot, &msg, rest.trim(), &config).await;
+            answer(&bot, &msg, reply).await
+        }
+        Command::Music => crate::digest::handle(&bot, &msg, &config.db).await,
+        Command::Watch(rest) => {
+            let reply = crate::watches::handle_watch(&bot, &msg, rest.trim(), &config).await;
+            answer(&bot, &msg, reply).await
+        }
+        Command::Unwatch(rest) => {
+            let reply = crate::watches::handle_unwatch(&bot, &msg, rest.trim(), &config).await;
+            answer(&bot, &msg, reply).await
+        }
+        Command::Triggers(rest) => {
+            let reply = triggers_reply(&bot, &msg, rest.trim(), &config).await;
+            answer(&bot, &msg, reply).await
+        }
         Command::Reload => handle_reload(&bot, &msg, &config).await,
     };
     if let Err(e) = result {
@@ -1162,19 +1261,6 @@ fn replied_document(msg: &Message) -> Option<&teloxide::types::Document> {
 
 /// `/triggers` lists the groups; `/triggers test <text>` dry-runs a message
 /// against the live pack, or against a replied-to pack file.
-async fn handle_triggers(
-    bot: &Bot,
-    msg: &Message,
-    rest: &str,
-    config: &BotConfig,
-) -> anyhow::Result<()> {
-    let body = triggers_reply(bot, msg, rest.trim(), config).await?;
-    bot.send_message(msg.chat.id, truncate_chars(&body, 4000))
-        .reply_parameters(reply_params(msg))
-        .await?;
-    Ok(())
-}
-
 async fn triggers_reply(
     bot: &Bot,
     msg: &Message,
@@ -1195,6 +1281,7 @@ async fn triggers_reply(
         Err(e) => return Ok(format!("Не ква: {e}")),
     };
 
+    let mut from_file = false;
     let pack = match replied_document(msg) {
         None => live,
         Some(doc) => {
@@ -1207,7 +1294,10 @@ async fn triggers_reply(
                 .map_err(|e| e.to_string())
                 .and_then(triggers::parse);
             match parsed {
-                Ok(p) => Arc::new(p),
+                Ok(p) => {
+                    from_file = true;
+                    Arc::new(p)
+                }
                 Err(e) => return Ok(format!("Не ква, файл с ошибкой: {e}")),
             }
         }
@@ -1218,9 +1308,16 @@ async fn triggers_reply(
         .await
         .map_err(|e| anyhow::anyhow!("feature_rules_for_chat: {e}"))?;
     let ctx = triggers::MsgCtx::new(text, msg.chat.id.0);
+    let taught_on = features::parse_bool(&features::resolve(&rules, "ambient.taught").0);
+    let taught = if from_file || taught_on == Some(false) {
+        Vec::new()
+    } else {
+        config.db.taught(msg.chat.id.0).await?
+    };
     Ok(render_trigger_test(
         text,
         at,
+        &teach::matching(&taught, text),
         &triggers::explain(&pack, &rules, &ctx, at),
     ))
 }
@@ -1269,6 +1366,7 @@ fn render_trigger_groups(pack: &triggers::TriggerPack) -> String {
 fn render_trigger_test(
     text: &str,
     at: triggers::Moment,
+    taught: &[&crate::db::TaughtReply],
     verdicts: &[(
         &triggers::Trigger,
         Result<triggers::Ready, triggers::Blocked>,
@@ -1282,6 +1380,17 @@ fn render_trigger_test(
         DAYS[at.weekday.num_days_from_monday() as usize],
         at.hour
     );
+    let odds = |rate: i64| match rate {
+        1 => "✅ сработает".to_string(),
+        n => format!("🎲 1 раз из {n}"),
+    };
+    for t in taught {
+        out.push_str(&format!(
+            "/teach «{}»: {}, раньше остальных\n",
+            t.phrase.to_lowercase(),
+            odds(t.rate)
+        ));
+    }
     // A keyword reply always beats an unprompted one.
     let keyword_wins = verdicts
         .iter()
@@ -1294,10 +1403,7 @@ fn render_trigger_test(
             }
             Ok(r) => {
                 ready += 1;
-                match r.rate {
-                    1 => "✅ сработает".to_string(),
-                    n => format!("🎲 1 раз из {n}"),
-                }
+                odds(r.rate.into())
             }
             Err(Blocked::NoKeyword) => continue,
             Err(Blocked::Excluded(e)) => format!("⛔️ мешает «{}»", e.to_lowercase()),
@@ -1309,7 +1415,7 @@ fn render_trigger_test(
         };
         out.push_str(&format!("{}: {line}\n", trig.id));
     }
-    match ready {
+    match ready + taught.len() {
         0 => out.push_str("Кряква промолчит."),
         1 => {}
         _ => out.push_str("Если выпадет несколько, ответит один случайный."),
@@ -3014,7 +3120,7 @@ async fn handle_nixwhere(
     Ok(())
 }
 
-fn html_escape(s: &str) -> String {
+pub(crate) fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -3112,7 +3218,7 @@ async fn is_feature_enabled(config: &BotConfig, chat: ChatId, name: &str) -> boo
 
 /// Bot admin (TG_ADMIN_ID) always allowed; in groups, Telegram chat admins
 /// are also allowed; in private chats, the user IS the chat — allow.
-async fn can_manage_features(bot: &Bot, msg: &Message, config: &BotConfig) -> bool {
+pub(crate) async fn can_manage_features(bot: &Bot, msg: &Message, config: &BotConfig) -> bool {
     let Some(from) = msg.from.as_ref() else {
         return false;
     };
@@ -3660,6 +3766,13 @@ async fn handle_nflake(
 /// message. Skipped for bots and for messages without a sender. Includes
 /// private chats — DMs need to appear in `chats_for_user` so a DM-only
 /// participant's sip can land in their own DM.
+pub(crate) fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
 async fn track_membership(msg: &Message, config: &BotConfig) {
     let Some(from) = msg.from.as_ref() else {
         return;
@@ -3668,10 +3781,7 @@ async fn track_membership(msg: &Message, config: &BotConfig) {
         return;
     }
     let user_name = handle_display_name(from);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+    let now = now_unix();
     if let Err(e) = config
         .db
         .touch_chat_member(from.id.0 as i64, msg.chat.id.0, user_name, now)
@@ -4132,7 +4242,7 @@ async fn handle_calc(
     Ok(())
 }
 
-fn truncate_chars(s: &str, max_chars: usize) -> String {
+pub(crate) fn truncate_chars(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
         return s.to_string();
     }
@@ -4469,7 +4579,7 @@ reply.text = ["спать"]
         };
         let report = |text: &str| {
             let ctx = triggers::MsgCtx::new(text, 1);
-            render_trigger_test(text, at, &triggers::explain(&pack, &[], &ctx, at))
+            render_trigger_test(text, at, &[], &triggers::explain(&pack, &[], &ctx, at))
         };
         assert_eq!(
             report("ква"),

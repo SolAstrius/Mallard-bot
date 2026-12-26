@@ -59,6 +59,8 @@ impl SonglinkConfig {
 pub struct SonglinkResult {
     pub page_url: String,
     pub entity_unique_id: Option<String>,
+    /// `Track by Artist`.
+    pub title: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -88,6 +90,15 @@ impl From<reqwest::Error> for SonglinkError {
 struct SonglinkResponse {
     page_url: Option<String>,
     entity_unique_id: Option<String>,
+    #[serde(default)]
+    entities_by_unique_id: std::collections::HashMap<String, SonglinkEntity>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SonglinkEntity {
+    title: Option<String>,
+    artist_name: Option<String>,
 }
 
 /// Find the song.link page for a track or album URL. The API needs a key;
@@ -118,6 +129,7 @@ async fn resolve_via_page(
     Ok(SonglinkResult {
         page_url: canonical_page_url(&body).ok_or(SonglinkError::MissingPageUrl)?,
         entity_unique_id: None,
+        title: page_title(&body),
     })
 }
 
@@ -128,6 +140,22 @@ fn canonical_page_url(html: &str) -> Option<String> {
         Regex::new(r#"<meta[^>]*\bproperty="og:url"[^>]*\bcontent="(https://[^"]+)""#).unwrap()
     });
     OG_URL_RE.captures(html).map(|c| c[1].to_string())
+}
+
+fn page_title(html: &str) -> Option<String> {
+    static OG_TITLE_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"<meta[^>]*\bproperty="og:title"[^>]*\bcontent="([^"]+)""#).unwrap()
+    });
+    let title = &OG_TITLE_RE.captures(html)?[1];
+    Some(
+        title
+            .replace("&#x27;", "'")
+            .replace("&#39;", "'")
+            .replace("&quot;", "\"")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&"),
+    )
 }
 
 async fn resolve_via_api(
@@ -153,9 +181,21 @@ async fn resolve_via_api(
 
     let parsed: SonglinkResponse = serde_json::from_str(&body)?;
     let page_url = parsed.page_url.ok_or(SonglinkError::MissingPageUrl)?;
+    let title = parsed
+        .entity_unique_id
+        .as_ref()
+        .and_then(|id| parsed.entities_by_unique_id.get(id))
+        .and_then(|e| {
+            Some(format!(
+                "{} by {}",
+                e.title.as_ref()?,
+                e.artist_name.as_ref()?
+            ))
+        });
     Ok(SonglinkResult {
         page_url,
         entity_unique_id: parsed.entity_unique_id,
+        title,
     })
 }
 
@@ -252,6 +292,8 @@ mod tests {
             canonical_page_url(html).as_deref(),
             Some("https://song.link/ya/57730")
         );
+        let html = r#"<meta property="og:title" content="Don&#x27;t &amp; Do by &quot;X&quot;"/>"#;
+        assert_eq!(page_title(html).as_deref(), Some("Don't & Do by \"X\""));
         let not_found = r#"<meta property="og:title" content="Not Found"/>"#;
         assert_eq!(canonical_page_url(not_found), None);
     }
@@ -282,6 +324,7 @@ mod tests {
         ] {
             let got = resolve_songlink(&client, &cfg, source).await.unwrap();
             assert_eq!(got.page_url, page);
+            assert!(got.title.unwrap().contains(" by "));
         }
         let missing = "https://open.spotify.com/track/0000000000000000000000";
         assert!(matches!(
