@@ -193,7 +193,8 @@ pub fn guess_arch_heuristic(data: &[u8], keep_top: usize) -> Vec<ArchGuess> {
         return Vec::new();
     }
 
-    let candidates: Vec<(&'static str, fn() -> Result<Capstone, capstone::Error>)> = vec![
+    type Builder = fn() -> Result<Capstone, capstone::Error>;
+    let candidates: Vec<(&'static str, Builder)> = vec![
         ("x86_64", || {
             Capstone::new()
                 .x86()
@@ -317,7 +318,7 @@ pub fn guess_arch_heuristic(data: &[u8], keep_top: usize) -> Vec<ArchGuess> {
             window_bytes: window_len,
         });
     }
-    out.sort_by(|a, b| b.bytes_covered.cmp(&a.bytes_covered));
+    out.sort_by_key(|a| std::cmp::Reverse(a.bytes_covered));
     out.truncate(keep_top);
     out
 }
