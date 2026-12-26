@@ -613,6 +613,84 @@ async fn handle_text(
     Ok(())
 }
 
+/// Private chat, a reply to the bot, or an @mention of it.
+fn is_directed_to_bot(msg: &Message, bot_username: &str) -> bool {
+    msg.chat.is_private()
+        || msg
+            .reply_to_message()
+            .and_then(|r| r.from.as_ref())
+            .and_then(|u| u.username.as_deref())
+            .is_some_and(|name| name.eq_ignore_ascii_case(bot_username))
+        || msg
+            .text()
+            .or_else(|| msg.caption())
+            .is_some_and(|text| mentions_username(text, bot_username))
+}
+
+fn mentions_username(text: &str, username: &str) -> bool {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '@'))
+        .filter_map(|token| token.strip_prefix('@'))
+        .any(|name| !name.is_empty() && name.eq_ignore_ascii_case(username))
+}
+
+/// Reply with the song.link page for the first streaming link in `text`.
+/// Returns `false` when there is no such link or it can't be resolved, so
+/// the ambient pipeline still gets its turn.
+async fn handle_music_link(
+    bot: &Bot,
+    msg: &Message,
+    text: &str,
+    config: &BotConfig,
+) -> anyhow::Result<bool> {
+    let Some(link) = music_links::first_music_link(text) else {
+        return Ok(false);
+    };
+    let resolved = music_links::resolve_songlink(
+        &config.music_link_client,
+        &config.songlink,
+        &link.source_url,
+    )
+    .await;
+    let error = resolved
+        .as_ref()
+        .err()
+        .map(|e| truncate_chars(&e.to_string(), 300));
+    let found = resolved.ok();
+
+    let record = crate::db::MusicLinkRecord {
+        chat_id: msg.chat.id.0,
+        message_id: i64::from(msg.id.0),
+        user_id: msg.from.as_ref().map(|u| u.id.0 as i64),
+        source_url: link.source_url,
+        source_host: link.source_host,
+        service: link.service.as_str().to_string(),
+        songlink_url: found.as_ref().map(|r| r.page_url.clone()),
+        entity_unique_id: found.as_ref().and_then(|r| r.entity_unique_id.clone()),
+        status: if found.is_some() { "ok" } else { "error" }.to_string(),
+        error: error.clone(),
+        created_at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0),
+    };
+    if let Err(e) = config.db.insert_music_link(record).await {
+        log::warn!("insert_music_link failed: {e}");
+    }
+
+    let Some(found) = found else {
+        log::warn!(
+            "music link from {}: {}",
+            origin(msg),
+            error.unwrap_or_default()
+        );
+        return Ok(false);
+    };
+    bot.send_message(msg.chat.id, found.page_url)
+        .reply_parameters(reply_params(msg))
+        .await?;
+    Ok(true)
+}
+
 // Ambient pipeline now lives in `crate::triggers::scan`. The legacy
 // `pick_ambient_response` / `utf16_offset` helpers moved into the engine.
 
@@ -4246,4 +4324,20 @@ async fn handle_sym(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mentions_username;
+
+    #[test]
+    fn mentions_match_whole_usernames_only() {
+        assert!(mentions_username(
+            "@Cryakwa_bot, https://song.link/x",
+            "cryakwa_bot"
+        ));
+        assert!(!mentions_username("@cryakwa_bot2 hi", "cryakwa_bot"));
+        assert!(!mentions_username("cryakwa_bot hi", "cryakwa_bot"));
+        assert!(!mentions_username("@ hi", ""));
+    }
 }

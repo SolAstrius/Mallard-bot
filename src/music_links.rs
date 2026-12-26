@@ -31,6 +31,9 @@ impl MusicService {
 
 #[derive(Debug, Clone)]
 pub struct SonglinkConfig {
+    /// Public site, used when no API key is set: `<page_base>/<track URL>`
+    /// redirects to the track's page.
+    pub page_base: String,
     pub api_base: String,
     pub user_country: String,
     pub api_key: Option<String>,
@@ -39,6 +42,8 @@ pub struct SonglinkConfig {
 impl SonglinkConfig {
     pub fn from_env() -> Self {
         Self {
+            page_base: std::env::var("SONGLINK_PAGE_BASE")
+                .unwrap_or_else(|_| "https://song.link".to_string()),
             api_base: std::env::var("SONGLINK_API_BASE")
                 .unwrap_or_else(|_| "https://api.song.link/v1-alpha.1/links".to_string()),
             user_country: std::env::var("SONGLINK_COUNTRY").unwrap_or_else(|_| "US".to_string()),
@@ -59,7 +64,7 @@ pub struct SonglinkResult {
 #[derive(Debug, thiserror::Error)]
 pub enum SonglinkError {
     #[error("request failed: {0}")]
-    Request(#[from] reqwest::Error),
+    Request(#[source] reqwest::Error),
     #[error("could not parse songlink response: {0}")]
     Json(#[from] serde_json::Error),
     #[error("songlink returned HTTP {status}: {body}")]
@@ -67,8 +72,15 @@ pub enum SonglinkError {
         status: reqwest::StatusCode,
         body: String,
     },
-    #[error("songlink response did not include pageUrl")]
+    #[error("songlink has no page for this link")]
     MissingPageUrl,
+}
+
+impl From<reqwest::Error> for SonglinkError {
+    fn from(e: reqwest::Error) -> Self {
+        // The request URL carries the API key.
+        Self::Request(e.without_url())
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -78,19 +90,58 @@ struct SonglinkResponse {
     entity_unique_id: Option<String>,
 }
 
+/// Find the song.link page for a track or album URL. The API needs a key;
+/// without one the public site does the lookup.
 pub async fn resolve_songlink(
     client: &reqwest::Client,
     cfg: &SonglinkConfig,
     source_url: &str,
 ) -> Result<SonglinkResult, SonglinkError> {
-    let mut query = vec![
+    match &cfg.api_key {
+        Some(key) => resolve_via_api(client, cfg, key, source_url).await,
+        None => resolve_via_page(client, cfg, source_url).await,
+    }
+}
+
+async fn resolve_via_page(
+    client: &reqwest::Client,
+    cfg: &SonglinkConfig,
+    source_url: &str,
+) -> Result<SonglinkResult, SonglinkError> {
+    let url = format!("{}/{}", cfg.page_base.trim_end_matches('/'), source_url);
+    let resp = client.get(url).send().await?;
+    let status = resp.status();
+    let body = resp.text().await?;
+    if !status.is_success() {
+        return Err(SonglinkError::Http { status, body });
+    }
+    Ok(SonglinkResult {
+        page_url: canonical_page_url(&body).ok_or(SonglinkError::MissingPageUrl)?,
+        entity_unique_id: None,
+    })
+}
+
+/// The page's `og:url`. The "Not Found" page is served with HTTP 200 but
+/// has no such tag.
+fn canonical_page_url(html: &str) -> Option<String> {
+    static OG_URL_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"<meta[^>]*\bproperty="og:url"[^>]*\bcontent="(https://[^"]+)""#).unwrap()
+    });
+    OG_URL_RE.captures(html).map(|c| c[1].to_string())
+}
+
+async fn resolve_via_api(
+    client: &reqwest::Client,
+    cfg: &SonglinkConfig,
+    api_key: &str,
+    source_url: &str,
+) -> Result<SonglinkResult, SonglinkError> {
+    let query = [
         ("url", source_url),
         ("userCountry", cfg.user_country.as_str()),
         ("songIfSingle", "true"),
+        ("key", api_key),
     ];
-    if let Some(key) = &cfg.api_key {
-        query.push(("key", key.as_str()));
-    }
     let req = client.get(&cfg.api_base).query(&query);
 
     let resp = req.send().await?;
@@ -192,6 +243,51 @@ mod tests {
     fn detects_apple_music_links() {
         let got = first_music_link("https://music.apple.com/us/album/x/1?i=2").unwrap();
         assert_eq!(got.service, MusicService::AppleMusic);
+    }
+
+    #[test]
+    fn reads_canonical_page_url() {
+        let html = r#"<meta property="og:title" content="X"/><meta property="og:url" content="https://song.link/ya/57730"/>"#;
+        assert_eq!(
+            canonical_page_url(html).as_deref(),
+            Some("https://song.link/ya/57730")
+        );
+        let not_found = r#"<meta property="og:title" content="Not Found"/>"#;
+        assert_eq!(canonical_page_url(not_found), None);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs network"]
+    async fn resolves_live_links() {
+        let cfg = SonglinkConfig {
+            page_base: "https://song.link".to_string(),
+            api_base: String::new(),
+            user_country: "US".to_string(),
+            api_key: None,
+        };
+        let client = http_client();
+        for (source, page) in [
+            (
+                "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT?si=x",
+                "https://song.link/s/4cOdK2wGLETKBW3PvgPWqT",
+            ),
+            (
+                "https://music.apple.com/us/album/x/1559523357?i=1559523359",
+                "https://song.link/i/1559523359",
+            ),
+            (
+                "https://music.yandex.ru/album/4766/track/57730",
+                "https://song.link/ya/57730",
+            ),
+        ] {
+            let got = resolve_songlink(&client, &cfg, source).await.unwrap();
+            assert_eq!(got.page_url, page);
+        }
+        let missing = "https://open.spotify.com/track/0000000000000000000000";
+        assert!(matches!(
+            resolve_songlink(&client, &cfg, missing).await,
+            Err(SonglinkError::MissingPageUrl)
+        ));
     }
 
     #[test]
