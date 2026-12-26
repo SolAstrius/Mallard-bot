@@ -314,10 +314,6 @@ pub async fn resolve_upstream_arg(arg: &str) -> Result<IpAddr, String> {
     res.rows
         .into_iter()
         .find_map(|r| r.value.parse::<Ipv4Addr>().ok().map(IpAddr::V4))
-        .or_else(|| {
-            // try v6 fallback
-            None::<IpAddr>
-        })
         .ok_or_else(|| format!("не нашла резолвер {arg:?}"))
 }
 
@@ -1073,9 +1069,13 @@ fn spf_expand<'a>(
             } else if let Some(rest) = t.strip_prefix("redirect=") {
                 *lookups += 1;
                 spf_expand(rest, upstream, timeout, visited, lookups, tree, depth + 1).await;
-            } else if t == "a" || t.starts_with("a:") || t == "mx" || t.starts_with("mx:") {
-                *lookups += 1;
-            } else if t.starts_with("exists:") || t.starts_with("ptr") {
+            } else if t == "a"
+                || t.starts_with("a:")
+                || t == "mx"
+                || t.starts_with("mx:")
+                || t.starts_with("exists:")
+                || t.starts_with("ptr")
+            {
                 *lookups += 1;
             }
         }
@@ -1444,7 +1444,7 @@ async fn cmd_mta(tokens: &[&str], rules: &[(String, String)]) -> String {
             out.push_str(&format!("  version: {version}\n"));
             out.push_str(&format!("  mode:    {mode_badge} {mode}\n"));
             if version != "STSv1" {
-                out.push_str(&format!("  ⚠️ неизвестная версия (RFC 8461 ждёт STSv1)\n"));
+                out.push_str("  ⚠️ неизвестная версия (RFC 8461 ждёт STSv1)\n");
             }
             for (k, v) in &parsed {
                 if k == "version" || k == "mode" {
