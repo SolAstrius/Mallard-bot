@@ -36,7 +36,7 @@ spec:
         # first time the pod starts. `cp -rn` (no-clobber) means user-added
         # clips persist across image upgrades.
         - name: seed-voices
-          image: registry.sol.moe/mallard-bot:c2e38f31e
+          image: registry.sol.moe/mallard-bot:26d981b
           imagePullPolicy: IfNotPresent
           command: ["sh", "-c", "cp -rn /app/default-voices/. /app/voices/ || true"]
           volumeMounts:
@@ -44,7 +44,7 @@ spec:
               mountPath: /app/voices
       containers:
         - name: bot
-          image: registry.sol.moe/mallard-bot:c2e38f31e
+          image: registry.sol.moe/mallard-bot:26d981b
           imagePullPolicy: Always
           envFrom:
             - secretRef:
