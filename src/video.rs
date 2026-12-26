@@ -173,8 +173,7 @@ fn build_filter_graph(
     let pts = format!("setpts={:.2}*PTS", 1.0 / args.speed);
     match preprocess {
         VideoPreprocess::Mask(_) => {
-            let (side, x, y, target) =
-                square_crop.expect("masked preprocess requires square_crop");
+            let (side, x, y, target) = square_crop.expect("masked preprocess requires square_crop");
             let mut g = format!(
                 "[0:v]crop={side}:{side}:{x}:{y},scale={target}:{target}[sq];\
                  [1:v]alphaextract[alf];[sq][alf]alphamerge[res];"

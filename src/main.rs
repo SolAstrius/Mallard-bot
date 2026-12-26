@@ -37,7 +37,9 @@ async fn main() -> anyhow::Result<()> {
                 log::info!("using custom Bot API at {url}");
                 bot = bot.set_api_url(url);
             }
-            Err(e) => log::warn!("TG_API_URL set but unparseable ({e}); using default api.telegram.org"),
+            Err(e) => {
+                log::warn!("TG_API_URL set but unparseable ({e}); using default api.telegram.org")
+            }
         }
     }
 
