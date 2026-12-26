@@ -573,7 +573,7 @@ pub fn explain<'p>(
         .collect()
 }
 
-fn utf16_offset(s: &str, byte_pos: usize) -> u32 {
+pub(crate) fn utf16_offset(s: &str, byte_pos: usize) -> u32 {
     s[..byte_pos.min(s.len())]
         .chars()
         .map(|c| c.len_utf16() as u32)

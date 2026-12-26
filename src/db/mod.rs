@@ -110,9 +110,50 @@ pub struct MusicLinkRecord {
     pub service: String,
     pub songlink_url: Option<String>,
     pub entity_unique_id: Option<String>,
+    /// `Track by Artist`, as song.link names it.
+    pub title: Option<String>,
     pub status: String,
     pub error: Option<String>,
     pub created_at: i64,
+}
+
+/// A successful lookup, for the digest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MusicShare {
+    pub title: Option<String>,
+    pub songlink_url: String,
+    pub user_name: Option<String>,
+}
+
+/// A chat's own sticker set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatPack {
+    pub name: String,
+    pub title: String,
+}
+
+/// One `/teach` pair. `phrase` is uppercase; `reply` is text or a file id,
+/// depending on `kind`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaughtReply {
+    pub phrase: String,
+    pub reply: String,
+    pub kind: String,
+    /// Fires once in `rate` matches.
+    pub rate: i64,
+    pub user_id: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Watch {
+    pub id: i64,
+    pub chat_id: i64,
+    pub kind: String,
+    pub target: String,
+    pub record_type: String,
+    pub last_value: String,
+    /// A new value seen once, waiting for a second check to confirm it.
+    pub pending_value: Option<String>,
 }
 
 #[derive(Clone)]
@@ -332,6 +373,133 @@ impl Db {
         }
     }
 
+    pub async fn chat_pack(&self, chat_id: i64) -> Result<Option<ChatPack>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.chat_pack(chat_id).await,
+            Self::Postgres(p) => p.chat_pack(chat_id).await,
+        }
+    }
+
+    /// Keeps the existing pack if the chat already has one.
+    pub async fn chat_pack_create(
+        &self,
+        chat_id: i64,
+        name: &str,
+        title: &str,
+        now: i64,
+    ) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.chat_pack_create(chat_id, name, title, now).await,
+            Self::Postgres(p) => p.chat_pack_create(chat_id, name, title, now).await,
+        }
+    }
+
+    pub async fn chat_pack_rename(&self, chat_id: i64, title: &str) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.chat_pack_rename(chat_id, title).await,
+            Self::Postgres(p) => p.chat_pack_rename(chat_id, title).await,
+        }
+    }
+
+    /// Teaching a known pair again updates its rate.
+    pub async fn teach(&self, chat_id: i64, reply: &TaughtReply, now: i64) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.teach(chat_id, reply, now).await,
+            Self::Postgres(p) => p.teach(chat_id, reply, now).await,
+        }
+    }
+
+    pub async fn taught(&self, chat_id: i64) -> Result<Vec<TaughtReply>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.taught(chat_id).await,
+            Self::Postgres(p) => p.taught(chat_id).await,
+        }
+    }
+
+    /// Only pairs taught by `author`, unless `None`.
+    pub async fn forget(
+        &self,
+        chat_id: i64,
+        phrase: &str,
+        author: Option<i64>,
+    ) -> Result<usize, DbError> {
+        match self {
+            Self::Sqlite(s) => s.forget(chat_id, phrase, author).await,
+            Self::Postgres(p) => p.forget(chat_id, phrase, author).await,
+        }
+    }
+
+    pub async fn music_since(&self, chat_id: i64, since: i64) -> Result<Vec<MusicShare>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.music_since(chat_id, since).await,
+            Self::Postgres(p) => p.music_since(chat_id, since).await,
+        }
+    }
+
+    /// Chats that have at least one `/feature` rule.
+    pub async fn chats_with_rules(&self) -> Result<Vec<i64>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.chats_with_rules().await,
+            Self::Postgres(p) => p.chats_with_rules().await,
+        }
+    }
+
+    pub async fn digest_sent_at(&self, chat_id: i64) -> Result<Option<i64>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.digest_sent_at(chat_id).await,
+            Self::Postgres(p) => p.digest_sent_at(chat_id).await,
+        }
+    }
+
+    pub async fn digest_mark_sent(&self, chat_id: i64, now: i64) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.digest_mark_sent(chat_id, now).await,
+            Self::Postgres(p) => p.digest_mark_sent(chat_id, now).await,
+        }
+    }
+
+    /// False when the chat already watches this. `watch.id` is ignored.
+    pub async fn watch_add(&self, watch: &Watch, user_id: i64, now: i64) -> Result<bool, DbError> {
+        match self {
+            Self::Sqlite(s) => s.watch_add(watch, user_id, now).await,
+            Self::Postgres(p) => p.watch_add(watch, user_id, now).await,
+        }
+    }
+
+    /// Every watch, or one chat's.
+    pub async fn watches(&self, chat_id: Option<i64>) -> Result<Vec<Watch>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.watches(chat_id).await,
+            Self::Postgres(p) => p.watches(chat_id).await,
+        }
+    }
+
+    pub async fn watch_update(
+        &self,
+        id: i64,
+        last_value: &str,
+        pending_value: Option<&str>,
+    ) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.watch_update(id, last_value, pending_value).await,
+            Self::Postgres(p) => p.watch_update(id, last_value, pending_value).await,
+        }
+    }
+
+    pub async fn watch_remove(&self, chat_id: i64, id: i64) -> Result<bool, DbError> {
+        match self {
+            Self::Sqlite(s) => s.watch_remove(chat_id, id).await,
+            Self::Postgres(p) => p.watch_remove(chat_id, id).await,
+        }
+    }
+
+    pub async fn watch_remove_chat(&self, chat_id: i64) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.watch_remove_chat(chat_id).await,
+            Self::Postgres(p) => p.watch_remove_chat(chat_id).await,
+        }
+    }
+
     pub async fn touch_chat_member(
         &self,
         user_id: i64,
@@ -421,5 +589,114 @@ mod tests {
         );
         let rules = db.feature_rules_for_chat(2).await.unwrap();
         assert!(rules.contains(&rule("ambient.triggers.memes.goyda", "on")));
+    }
+    /// SQLite always; Postgres too when `MALLARD_TEST_DATABASE_URL` points at
+    /// an empty database.
+    async fn backends() -> Vec<(tempfile::TempDir, Db)> {
+        let dir = tempfile::tempdir().unwrap();
+        let sqlite = Db::open_sqlite(&dir.path().join("mallard.db")).unwrap();
+        let mut out = vec![(dir, sqlite)];
+        if let Ok(url) = std::env::var("MALLARD_TEST_DATABASE_URL") {
+            // Opened twice: the schema has to apply over itself.
+            Db::open_postgres(&url).await.unwrap();
+            let pg = Db::open_postgres(&url).await.unwrap();
+            out.push((tempfile::tempdir().unwrap(), pg));
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn taught_replies_round_trip() {
+        for (_dir, db) in backends().await {
+            let mut pond = TaughtReply {
+                phrase: "ПРУД".into(),
+                reply: "буль".into(),
+                kind: "text".into(),
+                rate: 1,
+                user_id: 7,
+            };
+            db.teach(1, &pond, 10).await.unwrap();
+            pond.rate = 5;
+            db.teach(1, &pond, 11).await.unwrap();
+            assert_eq!(db.taught(1).await.unwrap(), [pond]);
+            assert!(db.taught(2).await.unwrap().is_empty());
+            assert_eq!(db.forget(1, "ПРУД", Some(8)).await.unwrap(), 0);
+            assert_eq!(db.forget(1, "ПРУД", None).await.unwrap(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn watches_round_trip() {
+        for (_dir, db) in backends().await {
+            let mut watch = Watch {
+                id: 0,
+                chat_id: 1,
+                kind: "dns".into(),
+                target: "example.com".into(),
+                record_type: "A".into(),
+                last_value: "1.1.1.1".into(),
+                pending_value: None,
+            };
+            assert!(db.watch_add(&watch, 7, 10).await.unwrap());
+            assert!(!db.watch_add(&watch, 7, 10).await.unwrap());
+            watch.id = db.watches(Some(1)).await.unwrap()[0].id;
+            db.watch_update(watch.id, "1.1.1.1", Some("2.2.2.2"))
+                .await
+                .unwrap();
+            watch.pending_value = Some("2.2.2.2".into());
+            assert_eq!(db.watches(None).await.unwrap(), [watch.clone()]);
+            assert!(db.watches(Some(2)).await.unwrap().is_empty());
+            assert!(!db.watch_remove(2, watch.id).await.unwrap());
+            assert!(db.watch_remove(1, watch.id).await.unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn music_shares_and_packs() {
+        for (_dir, db) in backends().await {
+            db.touch_chat_member(7, 1, "@sol".into(), 5).await.unwrap();
+            let record = |url: Option<&str>, created_at| MusicLinkRecord {
+                chat_id: 1,
+                message_id: 1,
+                user_id: Some(7),
+                source_url: "u".into(),
+                source_host: "h".into(),
+                service: "spotify".into(),
+                songlink_url: url.map(str::to_string),
+                entity_unique_id: None,
+                title: Some("A by B".into()),
+                status: "ok".into(),
+                error: None,
+                created_at,
+            };
+            for r in [
+                record(Some("old"), 1),
+                record(Some("new"), 10),
+                record(None, 11),
+            ] {
+                db.insert_music_link(r).await.unwrap();
+            }
+            assert_eq!(
+                db.music_since(1, 5).await.unwrap(),
+                [MusicShare {
+                    title: Some("A by B".into()),
+                    songlink_url: "new".into(),
+                    user_name: Some("@sol".into()),
+                }]
+            );
+            assert_eq!(db.digest_sent_at(1).await.unwrap(), None);
+            db.digest_mark_sent(1, 20).await.unwrap();
+            db.digest_mark_sent(1, 30).await.unwrap();
+            assert_eq!(db.digest_sent_at(1).await.unwrap(), Some(30));
+
+            db.chat_pack_create(1, "first", "t", 1).await.unwrap();
+            db.chat_pack_create(1, "second", "t", 2).await.unwrap();
+            db.chat_pack_rename(1, "renamed").await.unwrap();
+            let pack = db.chat_pack(1).await.unwrap().unwrap();
+            assert_eq!(
+                (pack.name.as_str(), pack.title.as_str()),
+                ("first", "renamed")
+            );
+        }
     }
 }

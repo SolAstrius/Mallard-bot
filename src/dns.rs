@@ -207,6 +207,8 @@ fn format_dnssec_rdata(d: &hickory_proto::dnssec::rdata::DNSSECRData) -> String 
     }
 }
 
+const NO_RECORDS: &str = "нет записей";
+
 /// Outcome of a single resolver query.
 #[derive(Debug, Clone)]
 pub struct QueryResult {
@@ -224,20 +226,20 @@ impl QueryResult {
         }
     }
 
-    /// "NXDOMAIN" / "no records" are valid resolver responses (the name
+    /// "NXDOMAIN" / [`NO_RECORDS`] are valid resolver responses (the name
     /// just has nothing of that type). Distinguish them from genuine
     /// failures (SERVFAIL, timeout, connection error) so renderers don't
     /// mark empty-but-OK results as red.
     fn is_soft_empty(&self) -> bool {
         match &self.error {
-            Some(e) => e == "NXDOMAIN" || e == "no records",
+            Some(e) => e == "NXDOMAIN" || e == NO_RECORDS,
             None => self.rows.is_empty(),
         }
     }
 
-    fn is_hard_error(&self) -> bool {
+    pub fn is_hard_error(&self) -> bool {
         match &self.error {
-            Some(e) => e != "NXDOMAIN" && e != "no records",
+            Some(e) => e != "NXDOMAIN" && e != NO_RECORDS,
             None => false,
         }
     }
@@ -283,7 +285,7 @@ pub async fn query_at(
             let msg = if e.is_nx_domain() {
                 "NXDOMAIN".to_string()
             } else if e.is_no_records_found() {
-                "нет записей".to_string()
+                NO_RECORDS.to_string()
             } else {
                 e.to_string()
             };

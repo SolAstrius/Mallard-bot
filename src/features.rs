@@ -116,6 +116,10 @@ pub const FEATURES: &[FeatureDef] = &[
     FeatureDef { path: "ambient.music_links",  default: "on",  ty: TypeSpec::Bool },
     // Answer every music link, not only ones addressed to the bot.
     FeatureDef { path: "ambient.music_links.all", default: "off", ty: TypeSpec::Bool },
+    // Replies taught with /teach.
+    FeatureDef { path: "ambient.taught", default: "on", ty: TypeSpec::Bool },
+    // Weekly digest; also records links the bot doesn't answer.
+    FeatureDef { path: "music.digest", default: "off", ty: TypeSpec::Bool },
 
     // ---- ambient: scream ----
     // Keyword + random triggers are auto-registered from triggers.toml under

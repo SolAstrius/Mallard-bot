@@ -117,6 +117,9 @@ async fn main() -> anyhow::Result<()> {
         .and_then(|s| s.parse::<u32>().ok())
         .unwrap_or(20 * 1024 * 1024);
 
+    mallard_bot::digest::spawn(bot.clone(), db.clone());
+    mallard_bot::watches::spawn(bot.clone(), db.clone());
+
     let config = BotConfig {
         admin_id,
         pack,
