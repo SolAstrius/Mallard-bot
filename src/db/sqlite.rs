@@ -215,6 +215,7 @@ impl SqliteDb {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.execute_batch(SCHEMA)?;
         migrate_chat_features_to_typed(&conn)?;
+        conn.execute_batch(super::RENAME_TRIGGER_FLAGS)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })

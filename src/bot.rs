@@ -235,21 +235,21 @@ const HELP_INLINE: &str =
 кря-кря.";
 
 const HELP_FEATURE: &str = "/feature — управление флагами команд в этом чате.\n\
-Имена флагов — это пути с точками (`fun.roll`, `nix.npkg`, `ambient.keywords.memes.mode`).\n\
+Имена флагов — это пути с точками (`fun.roll`, `nix.npkg`, `ambient.triggers.memes.mode`).\n\
 У каждого флага свой тип: bool (on/off), enum (одно из нескольких значений), int.\n\
 Просмотр:\n\
 * /feature — все флаги и активные правила.\n\
 * /feature nix — состояние всего поддерева nix.\n\
-* /feature ambient.keywords.memes — все мемные триггеры и режим.\n\
+* /feature ambient.triggers.memes — все мемные триггеры и режим.\n\
 Изменение (только для админов чата):\n\
 * /feature nix.* on — включить всё под nix (bool).\n\
 * /feature nix.npkg off — выключить конкретный флаг.\n\
-* /feature ambient.keywords.memes.mode endswith — задать режим сопоставления.\n\
+* /feature ambient.triggers.memes.mode endswith — задать режим сопоставления.\n\
   доступные режимы: contains, startswith, endswith, equals, word.\n\
-* /feature ambient.keywords.memes.* off — выключить весь мемный набор разом.\n\
+* /feature ambient.triggers.memes.* off — выключить весь мемный набор разом.\n\
 * /feature fun.roll, nix.* reset — снять правила с перечисленных шаблонов.\n\
 * /feature util.** reset — рекурсивно удалить все правила под util.*.\n\
-Правило с более длинным буквенным префиксом побеждает: /feature ambient.keywords.memes.* off + /feature ambient.keywords.memes.goyda on оставит goyda работать, остальное мемное молчит.\n\
+Правило с более длинным буквенным префиксом побеждает: /feature ambient.triggers.memes.* off + /feature ambient.triggers.memes.goyda on оставит goyda работать, остальное мемное молчит.\n\
 Значения, не подходящие под тип конкретного флага (например `endswith` на bool-флаге), будут проигнорированы при чтении — wildcard-правило с bool-значением не сломает соседний enum-флаг.\n\
 кря-кря.";
 

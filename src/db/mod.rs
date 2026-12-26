@@ -6,6 +6,30 @@ use std::collections::HashSet;
 pub use postgres::PgDb;
 pub use sqlite::SqliteDb;
 
+/// Moves per-chat rules from the flag names used before `triggers.toml` to the
+/// current ones, so a chat's opt-outs survive the upgrade. Runs on every
+/// start; a rule already stored under the new name wins. Valid in both
+/// SQLite and Postgres.
+const RENAME_TRIGGER_FLAGS: &str = "
+UPDATE chat_features
+SET feature = 'ambient.triggers.' || substr(feature, length('ambient.keywords.') + 1)
+WHERE feature LIKE 'ambient.keywords.%'
+  AND NOT EXISTS (
+    SELECT 1 FROM chat_features n
+    WHERE n.chat_id = chat_features.chat_id
+      AND n.feature = 'ambient.triggers.'
+          || substr(chat_features.feature, length('ambient.keywords.') + 1)
+  );
+UPDATE chat_features
+SET feature = 'ambient.triggers.random.default'
+WHERE feature = 'ambient.random'
+  AND NOT EXISTS (
+    SELECT 1 FROM chat_features n
+    WHERE n.chat_id = chat_features.chat_id
+      AND n.feature = 'ambient.triggers.random.default'
+  );
+";
+
 #[derive(Debug)]
 pub enum DbError {
     Sqlite(rusqlite::Error),
@@ -360,5 +384,42 @@ impl Db {
             Self::Sqlite(s) => s.tea_aware_chats().await,
             Self::Postgres(p) => p.tea_aware_chats().await,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn old_trigger_flags_are_renamed_on_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mallard.db");
+        let db = Db::open_sqlite(&path).unwrap();
+        for (chat, feature, value) in [
+            (1, "ambient.keywords.*", "off"),
+            (1, "ambient.random", "off"),
+            (1, "nix.*", "on"),
+            (2, "ambient.keywords.memes.goyda", "off"),
+            (2, "ambient.triggers.memes.goyda", "on"),
+        ] {
+            db.feature_set(chat, feature, value).await.unwrap();
+        }
+        drop(db);
+
+        let db = Db::open_sqlite(&path).unwrap();
+        let mut rules = db.feature_rules_for_chat(1).await.unwrap();
+        rules.sort();
+        let rule = |f: &str, v: &str| (f.to_string(), v.to_string());
+        assert_eq!(
+            rules,
+            [
+                rule("ambient.triggers.*", "off"),
+                rule("ambient.triggers.random.default", "off"),
+                rule("nix.*", "on"),
+            ]
+        );
+        let rules = db.feature_rules_for_chat(2).await.unwrap();
+        assert!(rules.contains(&rule("ambient.triggers.memes.goyda", "on")));
     }
 }

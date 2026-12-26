@@ -136,6 +136,7 @@ impl PgDb {
             .await
             .map_err(|e| DbError::Other(e.to_string()))?;
         client.batch_execute(SCHEMA).await?;
+        client.batch_execute(super::RENAME_TRIGGER_FLAGS).await?;
 
         Ok(Self { pool })
     }

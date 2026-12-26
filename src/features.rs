@@ -1,7 +1,7 @@
 //! Hierarchical, pattern-matched per-chat feature flags — now typed.
 //!
 //! Each flag has a dotted path (`nix.npkg`, `util.theme.dark`,
-//! `ambient.keywords.memes.mode`) and a registered [`TypeSpec`]: `Bool`,
+//! `ambient.triggers.memes.mode`) and a registered [`TypeSpec`]: `Bool`,
 //! `Int { min, max }`, or `Enum(&[..])`. Storage is a single TEXT column per
 //! rule; the registry tells callers how to interpret it.
 //!
@@ -9,7 +9,7 @@
 //! pattern (`util.*`, `util.time.*`, `*`). Resolution picks the rule with the
 //! longest literal prefix; if the stored value doesn't parse as the leaf's
 //! type, that rule is treated as missing and resolution falls back to the
-//! in-code default. (This lets a wildcard like `ambient.keywords.memes.* off`
+//! in-code default. (This lets a wildcard like `ambient.triggers.memes.* off`
 //! cleanly skip a sibling `…mode` enum leaf without erroring.)
 //!
 //! Writes via `/feature` accept the same exact/wildcard forms plus two
