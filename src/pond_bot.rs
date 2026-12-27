@@ -14,7 +14,7 @@ use teloxide::types::{
     InlineQueryResultArticle, InputMessageContent, InputMessageContentText,
 };
 
-use crate::adventure::Facts;
+use crate::adventure::{Choice, Facts};
 use crate::bot::{download_file, now_unix, replied_document, BotConfig};
 use crate::db::{CrowdQuery, Db, PondRow};
 use crate::pond::{self, Outcome, Pond, State};
@@ -39,25 +39,36 @@ struct Pending {
     outcomes: BTreeMap<String, Outcome>,
 }
 
-/// Menu entries for this player; empty when the game is off, storage fails,
-/// or `query` is text the game has no use for.
-pub async fn menu(db: &Db, user: UserId, query: &str) -> Vec<InlineQueryResult> {
+#[derive(Default)]
+pub struct Menu {
+    /// Empty when the game is off, storage fails, or the query is text the
+    /// game has no use for.
+    pub results: Vec<InlineQueryResult>,
+    /// The player is in the rooms, where other entries only get in the way.
+    pub in_rooms: bool,
+}
+
+/// Menu entries for this player.
+pub async fn menu(db: &Db, user: UserId, query: &str) -> Menu {
     let Some(pond) = pond::current() else {
-        return Vec::new();
+        return Menu::default();
     };
     // Latin words are the bot's other inline commands.
     let first = query.chars().next();
     if first.is_some_and(|c| c.is_ascii() && !c.is_ascii_digit()) {
-        return Vec::new();
+        return Menu::default();
     }
     match offer(db, &pond, user.0 as i64, query).await {
         Ok(menu) => {
             OFFERED.fetch_add(1, Ordering::Relaxed);
-            menu.into_iter().map(|e| article(&pond, e)).collect()
+            Menu {
+                in_rooms: menu.iter().any(|e| e.in_rooms),
+                results: menu.into_iter().map(|e| article(&pond, e)).collect(),
+            }
         }
         Err(e) => {
             log::warn!("pond menu for {user}: {e:#}");
-            Vec::new()
+            Menu::default()
         }
     }
 }
@@ -65,7 +76,9 @@ pub async fn menu(db: &Db, user: UserId, query: &str) -> Vec<InlineQueryResult> 
 struct Entry {
     id: String,
     label: String,
+    note: Option<String>,
     outcome: Outcome,
+    in_rooms: bool,
 }
 
 /// Where the player stands: their row and a usable state.
@@ -112,19 +125,27 @@ async fn offer_rooms(
     query: &str,
 ) -> anyhow::Result<Vec<Entry>> {
     let facts = facts(db, pond, user).await?;
-    let commands: Vec<(String, String)> = if query.is_empty() {
+    let commands: Vec<(String, Choice)> = if query.is_empty() {
         let menu = pond.room_menu(state, &facts).into_iter().enumerate();
         menu.map(|(i, c)| (format!("{PICKED}{i}"), c)).collect()
     } else {
-        vec![(TYPED.to_string(), query.to_string())]
+        let typed = Choice {
+            when: Vec::new(),
+            say: query.to_string(),
+            title: None,
+            note: None,
+        };
+        vec![(TYPED.to_string(), typed)]
     };
     Ok(commands
         .into_iter()
-        .filter_map(|(action, command)| {
+        .filter_map(|(action, choice)| {
             Some(Entry {
                 id: format!("{PREFIX}:{step}:{action}"),
-                outcome: pond.say(state, &command, &facts)?,
-                label: command,
+                outcome: pond.say(state, &choice.say, &facts)?,
+                label: choice.title.unwrap_or(choice.say),
+                note: choice.note,
+                in_rooms: true,
             })
         })
         .collect())
@@ -180,7 +201,9 @@ async fn offer(db: &Db, pond: &Pond, user: i64, query: &str) -> anyhow::Result<V
             Some(Entry {
                 id: format!("{PREFIX}:{step}:{action}"),
                 label,
+                note: None,
                 outcome: outcomes.remove(&action)?,
+                in_rooms: false,
             })
         })
         .collect())
@@ -191,13 +214,16 @@ fn article(pond: &Pond, entry: Entry) -> InlineQueryResult {
         pond.button(&entry.outcome.state).to_string(),
         "",
     );
-    InlineQueryResultArticle::new(
+    let article = InlineQueryResultArticle::new(
         entry.id,
         entry.label,
         InputMessageContent::Text(InputMessageContentText::new(entry.outcome.card)),
     )
-    .reply_markup(InlineKeyboardMarkup::new([[button]]))
-    .into()
+    .reply_markup(InlineKeyboardMarkup::new([[button]]));
+    match entry.note {
+        Some(note) => article.description(note).into(),
+        None => article.into(),
+    }
 }
 
 /// A menu entry was sent to a chat. Telegram reports this only while inline
@@ -239,7 +265,7 @@ async fn play(
             Some(i) => pond
                 .room_menu(&before, &facts)
                 .get(i.parse::<usize>()?)
-                .cloned(),
+                .map(|c| c.say.clone()),
             None => Some(query.to_string()),
         };
         neighbour = facts.pond.as_ref().map(|(id, _)| *id);
@@ -420,7 +446,7 @@ words = ["окн"]
 verb = "look"
 [adventure.room.hall]
 look = [{ say = "Коридор" }]
-menu = [{ say = "Осмотреть окно" }, { say = "Вернуться" }]
+menu = [{ say = "Осмотреть окно", note = "Оно тут" }, { say = "Вернуться" }]
 [[adventure.act]]
 verb = ["look"]
 object = "window"
@@ -459,6 +485,8 @@ say = "Пруд"
             let menu = offer(&db, &pond, 404, "").await.unwrap();
             let entry = (menu[0].id.as_str(), menu[0].label.as_str());
             assert_eq!(entry, ("pond:1:pick.0", "Осмотреть окно"));
+            assert_eq!(menu[0].note.as_deref(), Some("Оно тут"));
+            assert!(menu[0].in_rooms);
             assert_eq!(menu[0].outcome.card, "Там плавают\nХлеб");
 
             let text = "покрасить окно";

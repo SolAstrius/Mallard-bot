@@ -26,7 +26,11 @@ fn main() {
         let line = line.expect("read command");
         if line.trim().is_empty() {
             for command in pond.room_menu(&state, &facts) {
-                println!("  [{command}]");
+                let title = command.title.as_ref().unwrap_or(&command.say);
+                match &command.note {
+                    Some(note) => println!("  [{title}]  {note}"),
+                    None => println!("  [{title}]"),
+                }
             }
             continue;
         }

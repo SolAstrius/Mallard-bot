@@ -62,7 +62,20 @@ pub struct Room {
     pub also: Vec<Text>,
     /// Commands offered without typing.
     #[serde(default)]
-    pub menu: Vec<Text>,
+    pub menu: Vec<Choice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Choice {
+    #[serde(default)]
+    pub when: Vec<String>,
+    /// The command it stands for.
+    pub say: String,
+    /// Shown instead of the command.
+    pub title: Option<String>,
+    /// Smaller text under it.
+    pub note: Option<String>,
 }
 
 /// Conditions: a flag, timer or item the player has, `ended.story`, or
@@ -226,7 +239,9 @@ impl World {
         // «ковёр» alone means looking at it; «фыр ковёр» is an unknown verb.
         let bare = verb.is_none() && rest().next().is_some_and(|w| self.object_in(w).is_some());
         let verb = verb.or_else(|| {
-            let id = bare.then(|| &self.object[objects[0]].verb)?;
+            // In «к двери 8» the number says more than the door.
+            let last = objects.last().filter(|_| bare)?;
+            let id = &self.object[*last].verb;
             self.verbs.iter().find(|v| v.id == *id)
         });
         Command { verb, objects }
@@ -280,12 +295,11 @@ impl World {
     }
 
     /// Commands to offer in the current room.
-    pub fn menu(&self, p: &Player, facts: &Facts) -> Vec<&str> {
+    pub fn menu(&self, p: &Player, facts: &Facts) -> Vec<&Choice> {
         let (_, room) = self.room(p);
         room.menu
             .iter()
             .filter(|t| Self::all(&t.when, p, facts))
-            .map(|t| t.say.as_str())
             .collect()
     }
 
@@ -414,7 +428,10 @@ impl World {
             if !r.look.iter().any(|t| t.when.is_empty()) {
                 return Err(format!("{id}: нужен look без условий"));
             }
-            for t in r.look.iter().chain(&r.also).chain(&r.menu) {
+            for t in r.look.iter().chain(&r.also) {
+                conds(&t.when, id)?;
+            }
+            for t in &r.menu {
                 conds(&t.when, id)?;
             }
             for choice in &r.menu {
@@ -499,7 +516,7 @@ key = "Ключ"
 [room.hall]
 look = [{ when = ["key"], say = "Коридор, ключ у вас" }, { say = "Коридор" }]
 also = [{ when = ["@company"], say = "Тут кто-то есть" }]
-menu = [{ say = "Осмотреть ковёр" }, { when = ["key"], say = "Открыть 6" }]
+menu = [{ say = "Осмотреть ковёр", title = "Что вы делаете?" }, { when = ["key"], say = "Открыть 6" }]
 [room.kitchen]
 look = [{ say = "Кухня, уток {ducks}" }]
 
@@ -600,6 +617,8 @@ leave = "soup"
         assert_eq!(g.say("возьми ковёр").card, "Под ним ключ");
         assert_eq!(g.say("инвентарь").card, "Ключ");
         g.facts.ducks = 7;
+        assert_eq!(g.say("к двери 6").card, "Кухня, уток 7");
+        g.memory.room = Some("hall".into());
         assert_eq!(g.say("6").card, "Кухня, уток 7");
         assert_eq!(g.memory.room.as_deref(), Some("kitchen"));
     }
@@ -628,7 +647,10 @@ leave = "soup"
             g.world.look(&p, &g.facts),
             "Коридор, ключ у вас\nТут кто-то есть"
         );
-        assert_eq!(g.world.menu(&p, &g.facts), ["Осмотреть ковёр", "Открыть 6"]);
+        let menu = g.world.menu(&p, &g.facts);
+        let says: Vec<&str> = menu.iter().map(|c| c.say.as_str()).collect();
+        assert_eq!(says, ["Осмотреть ковёр", "Открыть 6"]);
+        assert_eq!(menu[0].title.as_deref(), Some("Что вы делаете?"));
     }
 
     #[test]

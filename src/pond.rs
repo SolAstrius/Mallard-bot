@@ -14,7 +14,7 @@ use std::sync::{Arc, RwLock};
 
 use rand::Rng;
 
-use crate::adventure::{Facts, Memory, Player, Send, World};
+use crate::adventure::{Choice, Facts, Memory, Player, Send, World};
 use serde::{Deserialize, Serialize};
 
 // ---------- the story file ----------
@@ -348,7 +348,7 @@ impl Pond {
     }
 
     /// Commands the current room offers.
-    pub fn room_menu(&self, state: &State, facts: &Facts) -> Vec<String> {
+    pub fn room_menu(&self, state: &State, facts: &Facts) -> Vec<Choice> {
         let Some(world) = self.rooms(state) else {
             return Vec::new();
         };
@@ -359,7 +359,7 @@ impl Pond {
             ended: &state.ended,
         };
         let menu = world.menu(&player, facts);
-        menu.into_iter().map(str::to_string).collect()
+        menu.into_iter().cloned().collect()
     }
 
     /// Answer a typed command. `None` outside the rooms.
