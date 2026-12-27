@@ -1387,7 +1387,7 @@ fn render_trigger_test(
     use triggers::Blocked;
     const DAYS: [&str; 7] = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
     let mut out = format!(
-        "«{}» · {} {:02}:00\n",
+        "«{}», {} {:02}:00\n",
         truncate_chars(text, 100),
         DAYS[at.weekday.num_days_from_monday() as usize],
         at.hour
@@ -2346,7 +2346,7 @@ async fn cha_start(
     if let Some(prev) = closed {
         persist_closed(&config.db, &prev, false).await;
     }
-    bot.send_message(msg.chat.id, format!("сел за чабань ({label}) · {new_id}"))
+    bot.send_message(msg.chat.id, format!("сел за чабань ({label}), {new_id}"))
         .reply_parameters(reply_params(msg))
         .await?;
     Ok(())
@@ -2492,7 +2492,7 @@ async fn cha_status_or_help(
     };
     let body = match snapshot {
         Some(c) => format!(
-            "{} · {}-я заварка · {}",
+            "{}, {}-я заварка, {}",
             c.label,
             c.sips,
             fmt_dur(c.elapsed())
@@ -2542,7 +2542,7 @@ async fn cha_id(
     let body = {
         let state = config.chabani.lock().await;
         match state.chabani_of(user_id) {
-            Some(c) => format!("{} · {}", c.id, c.label),
+            Some(c) => format!("{}: {}", c.id, c.label),
             None => "ты не за чабанью".to_string(),
         }
     };
@@ -2628,14 +2628,11 @@ async fn cha_world(bot: &Bot, msg: &Message, config: &BotConfig) -> anyhow::Resu
                 .collect::<Vec<_>>()
                 .join(", ");
             let origin = if aware.contains(&c.origin_chat.0) {
-                format!(" · где: {}", c.origin_chat.0)
+                format!(", где: {}", c.origin_chat.0)
             } else {
                 String::new()
             };
-            out.push(format!(
-                "{} · {}-я · {participants}{origin}",
-                c.label, c.sips
-            ));
+            out.push(format!("{}, {}-я: {participants}{origin}", c.label, c.sips));
         }
         out
     };
@@ -2683,10 +2680,7 @@ async fn cha_last(
                 names.join(", ")
             };
             let notes = parse_notes(&r.notes_json);
-            let mut entry = format!(
-                "  {when} · {} · {who} · {}-я · {dur}{auto}",
-                r.label, r.sips
-            );
+            let mut entry = format!("  {when}: {}, {who}, {}-я, {dur}{auto}", r.label, r.sips);
             if !notes.is_empty() {
                 let note_texts: Vec<String> = notes.into_iter().map(|(_, t)| t).collect();
                 entry.push_str(&format!("\n    заметки: {}", note_texts.join(", ")));
@@ -2790,15 +2784,15 @@ fn format_sip_line(caller_name: &str, c: &Chabani) -> String {
     let tail = if others.is_empty() {
         String::new()
     } else {
-        format!(" · с {}", others.join(", "))
+        format!(", с {}", others.join(", "))
     };
     format!(
-        "\u{1F375} {caller_name} · {}-я заварка ({}){}",
+        "\u{1F375} {caller_name}, {}-я заварка ({}){}",
         c.sips, c.label, tail
     )
 }
 
-/// Format one `/cha here` row: `label · N-я · @a, @b (+M не отсюда)`.
+/// Format one `/cha here` row: `label, N-я: @a, @b (+M не отсюда)`.
 fn render_chabani_row(c: &Chabani, members: &std::collections::HashSet<UserId>) -> String {
     let mut here: Vec<&str> = Vec::new();
     let mut off = 0u32;
@@ -2819,7 +2813,7 @@ fn render_chabani_row(c: &Chabani, members: &std::collections::HashSet<UserId>) 
     } else {
         here.join(", ")
     };
-    format!("{} · {}-я · {who}{off_tag}", c.label, c.sips)
+    format!("{}, {}-я: {who}{off_tag}", c.label, c.sips)
 }
 
 async fn echo_sip(
@@ -4597,9 +4591,9 @@ reply.text = ["спать"]
         };
         assert_eq!(
             report("ква"),
-            "«ква» · пт 03:00\na.kva: ✅ сработает\nb.night: 💤 уступит: слово из сообщения важнее\n"
+            "«ква», пт 03:00\na.kva: ✅ сработает\nb.night: 💤 уступит: слово из сообщения важнее\n"
         );
-        assert_eq!(report("эй"), "«эй» · пт 03:00\nb.night: ✅ сработает\n");
+        assert_eq!(report("эй"), "«эй», пт 03:00\nb.night: ✅ сработает\n");
     }
 
     #[test]

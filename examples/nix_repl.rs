@@ -109,7 +109,7 @@ async fn npkg(db: &Db, q: &str) -> anyhow::Result<()> {
     }
     for (i, h) in hits.iter().enumerate() {
         println!(
-            "[{}] {} · {} — {}",
+            "[{}] {}, {} — {}",
             i + 1,
             h.attr_name,
             h.version,

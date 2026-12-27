@@ -683,10 +683,10 @@ async fn cmd_sec(tokens: &[&str], rules: &[(String, String)]) -> String {
     }
 
     out.push_str("\n; цепочка на апексе зоны:\n");
-    let ds_badge = if ds_q.error.is_some() {
+    let ds_badge = if ds_q.is_hard_error() {
         "❌"
     } else if ds_q.rows.is_empty() {
-        "·"
+        "➖"
     } else {
         "✅"
     };
@@ -700,10 +700,10 @@ async fn cmd_sec(tokens: &[&str], rules: &[(String, String)]) -> String {
             format!("{} записей", ds_q.rows.len())
         }
     ));
-    let dnskey_badge = if dnskey_q.error.is_some() {
+    let dnskey_badge = if dnskey_q.is_hard_error() {
         "❌"
     } else if dnskey_q.rows.is_empty() {
-        "·"
+        "➖"
     } else {
         "✅"
     };
@@ -1466,7 +1466,7 @@ async fn cmd_mta(tokens: &[&str], rules: &[(String, String)]) -> String {
         .find(|v| v.to_ascii_lowercase().starts_with("v=tlsrptv1"));
     match tlsrpt {
         Some(v) => out.push_str(&format!("  ✅ {v}\n")),
-        None => out.push_str("  · нет v=TLSRPTv1\n"),
+        None => out.push_str("  ➖ нет v=TLSRPTv1\n"),
     }
     out
 }
@@ -1550,7 +1550,7 @@ async fn cmd_caa(tokens: &[&str], rules: &[(String, String)]) -> String {
         } else if !r.1.rows.is_empty() {
             "✅"
         } else {
-            "·"
+            "➖"
         };
         let detail = if r.1.is_hard_error() {
             r.1.error.clone().unwrap_or_default()

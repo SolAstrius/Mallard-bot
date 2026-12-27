@@ -321,7 +321,7 @@ pub fn spawn_reaper(store: ChabaniStore, db: Db) {
                 };
                 if let Some(c) = chabani {
                     log::info!(
-                        "auto-closing idle chabani {}: {} · {} sips · {} participants",
+                        "auto-closing idle chabani {}: {}, {} sips, {} participants",
                         c.id,
                         c.label,
                         c.sips,

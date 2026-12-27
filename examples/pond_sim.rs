@@ -19,7 +19,7 @@ fn main() {
         println!(
             "{:>4}  {}",
             out.state.presses,
-            out.card.replace('\n', " · ")
+            out.card.replace('\n', " / ")
         );
         state = out.state;
     }
