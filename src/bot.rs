@@ -327,8 +327,10 @@ const HELP_SOUND: &str = "/krya — звук, но не так. В ответ н
 * x<скорость> — x2 быстрее и выше, x0.5 медленнее и ниже, как плёнка\n\
 * p<полутоны> — высота отдельно от скорости: p5, p-7. x2 p0 — быстрее, но голос прежний\n\
 * r — задом наперёд\n\
+* f<от>-<до> — оставить только эти частоты: f300-3000 звучит как телефон, f-200 как из-за стены\n\
 * например /krya s5 e12 x0.5 r\n\
-/spectro — спектрограмма, /bpm — темп и тональность. Им тоже можно дать s и e.\n\
+/spectro — спектрограмма. s и e выбирают кусок, f200-4000 или f1k-8k — частоты, l — линейная шкала, на ней видно, где звук обрезан.\n\
+/bpm — темп и тональность, тоже понимает s и e.\n\
 Можно без слеша: ответьте «кря x0.5 r». На голосовое и трек вернётся звук, на видео — стикер, как от /qva, на картинку — как от /snap. Так же работают остальные команды: «кря roll 2d6», «кря bpm».\n\
 Просто «кря» — это просто кря. /feature util.krya off — выключить команды без слеша.\n\
 кря-кря.";
@@ -776,7 +778,7 @@ fn read_krya(text: &str, subject: Option<Subject>, bot_username: &str) -> Option
         }
     }
     let line = format!("/ {rest}");
-    let sound = || parse_audio_arguments(&line).is_ok();
+    let sound = || parse_audio_arguments(&line).is_ok_and(|a| !a.linear);
     let args = rest.to_string();
     match subject? {
         Subject::Sound => sound().then_some(Command::Krya(args)),
@@ -1041,6 +1043,14 @@ async fn handle_sound(
         return Ok(());
     }
     let args = parse_audio_arguments(&format!("/ {rest}"))?;
+    let misplaced = match mode {
+        Sound::Change if args.linear => Some("l работает только в /spectro."),
+        Sound::Tempo if args.linear || args.band.is_some() => Some("тут нужны только s и e."),
+        _ => None,
+    };
+    if let Some(why) = misplaced {
+        return Err(ProcessingError::new(ProcessingErrorKind::ArgumentsParsingError, why).into());
+    }
     let reply = msg.reply_to_message();
     let Some((file_id, _, size)) = reply.and_then(extract_attachment) else {
         return answer(bot, msg, Ok(HELP_SOUND.to_string())).await;
@@ -1084,9 +1094,22 @@ async fn handle_sound(
             }
         }
         Sound::Picture => {
-            let png = audio::spectrogram(&bytes, &args).await?;
-            let samples = audio::decode(&bytes, &args, audio::FULL_RATE).await?;
-            let cutoff = tokio::task::spawn_blocking(move || audio::cutoff(&samples)).await?;
+            let rate = audio::FULL_RATE;
+            let samples = audio::decode(&bytes, &args, rate, audio::MAX_SECS).await?;
+            let (low, high) = args.band.unwrap_or_default();
+            let view = crate::spectro::View {
+                low,
+                high,
+                linear: args.linear,
+                start: args.start.unwrap_or(0.0),
+            };
+            let (png, cutoff) = tokio::task::spawn_blocking(move || {
+                let png = crate::spectro::draw(&samples, rate, view);
+                (png, audio::cutoff(&samples))
+            })
+            .await?;
+            let png = png
+                .map_err(|e| ProcessingError::new(ProcessingErrorKind::ArgumentsParsingError, e))?;
             let send = bot
                 .send_photo(
                     msg.chat.id,
@@ -1102,7 +1125,8 @@ async fn handle_sound(
             };
         }
         Sound::Tempo => {
-            let samples = audio::decode(&bytes, &args, audio::ANALYSIS_RATE).await?;
+            let samples =
+                audio::decode(&bytes, &args, audio::ANALYSIS_RATE, audio::ANALYSIS_SECS).await?;
             let (bpm, key) =
                 tokio::task::spawn_blocking(move || (audio::bpm(&samples), audio::key(&samples)))
                     .await?;

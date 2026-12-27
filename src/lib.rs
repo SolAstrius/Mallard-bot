@@ -26,6 +26,7 @@ pub mod pond_bot;
 pub mod quote;
 pub mod responses;
 pub mod sessions;
+pub mod spectro;
 pub mod stickerpack;
 pub mod sym;
 pub mod teach;

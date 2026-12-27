@@ -53,8 +53,13 @@ fn argument_syntax() {
     let a = args("s5 e12.5 x0.5 p-3 r");
     assert_eq!((a.start, a.end), (Some(5.0), Some(12.5)));
     assert_eq!((a.speed, a.pitch, a.reverse), (Some(0.5), Some(-3.0), true));
+    assert_eq!(args("f200-4k").band, Some((Some(200.0), Some(4000.0))));
+    assert_eq!(args("f-1.5к l").band, Some((None, Some(1500.0))));
     for bad in [
         "s5 s6",
+        "f4000-200",
+        "f-",
+        "fa-b",
         "s5 e5",
         "x0",
         "x99",
@@ -87,7 +92,7 @@ async fn speed_pitch_and_cuts() {
     ] {
         for output in [Output::Voice, Output::Music] {
             let out = audio::change(&input, &args(line), output).await.unwrap();
-            let got = audio::decode(&out, &AudioArguments::default(), 48000)
+            let got = audio::decode(&out, &AudioArguments::default(), 48000, audio::MAX_SECS)
                 .await
                 .unwrap();
             let len = got.len() as f32 / 48000.0;
@@ -109,7 +114,7 @@ async fn reverse_swaps_the_ends() {
     let out = audio::change(&input, &args("r"), Output::Voice)
         .await
         .unwrap();
-    let got = audio::decode(&out, &AudioArguments::default(), 48000)
+    let got = audio::decode(&out, &AudioArguments::default(), 48000, audio::MAX_SECS)
         .await
         .unwrap();
     let half = got.len() / 2;
@@ -123,13 +128,16 @@ async fn spectrogram_is_a_picture_and_text_is_refused() {
         return;
     }
     let input = wav(&tone(440.0, 2.0, 48000), 48000);
-    let png = audio::spectrogram(&input, &args("s0.5 e1.5"))
+    let samples = audio::decode(&input, &args("s0.5 e1.5"), 48000, audio::MAX_SECS)
         .await
         .unwrap();
-    let img = image::load_from_memory(&png).unwrap();
-    assert!(img.width() >= 1280 && img.height() >= 640);
+    assert!((samples.len() as i64 - 48000).abs() < 500);
+    let png = mallard_bot::spectro::draw(&samples, 48000, Default::default()).unwrap();
+    assert!(image::load_from_memory(&png).unwrap().width() > 1500);
     let playlist = b"#EXTM3U\n#EXTINF:1,\nfile:///etc/passwd\n";
-    assert!(audio::spectrogram(playlist, &args("")).await.is_err());
+    assert!(audio::decode(playlist, &args(""), 48000, 1.0)
+        .await
+        .is_err());
 }
 
 fn noise(n: usize, seed: &mut u32) -> Vec<f32> {
@@ -224,6 +232,7 @@ async fn cutoff_shows_what_an_encoder_removed() {
         .map(|s| s * 0.3)
         .collect();
     assert_eq!(audio::cutoff(&full), None);
+    assert_eq!(audio::cutoff(&vec![0.0; 48000 * 5]), None);
     // Brick-wall low-pass by windowed sinc at 16 kHz.
     let fc = 16000.0 / 48000.0;
     let taps: Vec<f32> = (-128i32..=128)
@@ -243,4 +252,6 @@ async fn cutoff_shows_what_an_encoder_removed() {
         .collect();
     let got = audio::cutoff(&cut).unwrap();
     assert!((15500.0..=16750.0).contains(&got), "{got}");
+    // One second of it is not enough to be sure.
+    assert_eq!(audio::cutoff(&cut[..48000]), None);
 }

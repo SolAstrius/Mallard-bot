@@ -15,9 +15,9 @@ use crate::exceptions::{ProcessingError, ProcessingErrorKind};
 
 const TIMEOUT: Duration = Duration::from_secs(75);
 /// Longest stretch of sound read or produced.
-const MAX_SECS: f64 = 600.0;
+pub const MAX_SECS: f64 = 600.0;
 /// Enough to hear the tempo and the key.
-const ANALYSIS_SECS: f64 = 120.0;
+pub const ANALYSIS_SECS: f64 = 120.0;
 /// Each job can keep a core busy.
 static JOBS: Semaphore = Semaphore::const_new(2);
 
@@ -126,6 +126,13 @@ fn change_filter(args: &AudioArguments) -> String {
     if speed != ratio {
         chain.push(tempo(speed / ratio));
     }
+    // Twice each, or the edges are too soft to notice.
+    if let Some((low, high)) = args.band {
+        for _ in 0..2 {
+            chain.extend(low.map(|hz| format!("highpass=f={hz}")));
+            chain.extend(high.map(|hz| format!("lowpass=f={hz}")));
+        }
+    }
     chain.join(",")
 }
 
@@ -145,35 +152,14 @@ pub async fn change(
     ffmpeg(input, &cmd).await
 }
 
-/// `/spectro`: a PNG with axes.
-pub async fn spectrogram(input: &[u8], args: &AudioArguments) -> Result<Vec<u8>, ProcessingError> {
-    let graph = format!(
-        "[0:a:0]{},aformat=channel_layouts=mono,\
-         showspectrumpic=s=1280x640:scale=log:color=magma[v]",
-        trim(args, MAX_SECS)
-    );
-    let cmd = [
-        "-filter_complex",
-        &graph,
-        "-map",
-        "[v]",
-        "-frames:v",
-        "1",
-        "-c:v",
-        "png",
-        "-f",
-        "image2pipe",
-    ];
-    ffmpeg(input, &cmd).await
-}
-
 /// Mono samples at `rate`.
 pub async fn decode(
     input: &[u8],
     args: &AudioArguments,
     rate: u32,
+    max_secs: f64,
 ) -> Result<Vec<f32>, ProcessingError> {
-    let filter = trim(args, ANALYSIS_SECS);
+    let filter = trim(args, max_secs);
     let rate = rate.to_string();
     let cmd = [
         "-map", "0:a:0", "-vn", "-af", &filter, "-ac", "1", "-ar", &rate, "-f", "f32le",
@@ -284,8 +270,6 @@ pub struct Key {
     /// Semitones above C.
     pub tonic: usize,
     pub minor: bool,
-    /// Clearly ahead of the runner-up.
-    pub sure: bool,
 }
 
 impl std::fmt::Display for Key {
@@ -320,8 +304,10 @@ const MINOR: [f64; 12] = [
     6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17,
 ];
 
-/// Musical key, or `None` when there are no steady notes to go by.
-pub fn key(samples: &[f32]) -> Option<Key> {
+/// The two likeliest keys, best first; `None` without steady notes to go by.
+/// Neighbouring keys share most of their notes, so the first alone is often
+/// a fifth off.
+pub fn keys(samples: &[f32]) -> Option<[Key; 2]> {
     const SIZE: usize = 8192;
     let mut chroma = [0f64; 12];
     for frame in spectra(samples, SIZE, SIZE / 2) {
@@ -360,12 +346,11 @@ pub fn key(samples: &[f32]) -> Option<Key> {
         .flat_map(|t| [(fit(&MAJOR, t), t, false), (fit(&MINOR, t), t, true)])
         .collect();
     all.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let (best, tonic, minor) = all[0];
-    (best > 0.4).then_some(Key {
-        tonic,
-        minor,
-        sure: best > 0.65 && best - all[1].0 > 0.05,
-    })
+    let named = |i: usize| Key {
+        tonic: all[i].1,
+        minor: all[i].2,
+    };
+    (all[0].0 > 0.4).then(|| [named(0), named(1)])
 }
 
 pub const FULL_RATE: u32 = 48000;
@@ -375,8 +360,12 @@ pub const FULL_RATE: u32 = 48000;
 pub fn cutoff(samples: &[f32]) -> Option<f64> {
     const SIZE: usize = 4096;
     const BAND: f64 = 250.0;
-    let frames = spectra(samples, SIZE, SIZE);
-    if frames.is_empty() {
+    let mut frames = spectra(samples, SIZE, SIZE);
+    // Silence has no highs either; it takes a few seconds of sound to tell.
+    let loudness = |f: &[f32]| f.iter().map(|v| v * v).sum::<f32>();
+    let loudest = frames.iter().map(|f| loudness(f)).fold(0f32, f32::max);
+    frames.retain(|f| loudness(f) > loudest * 1e-4 && loudness(f) > 1e-3);
+    if frames.len() * SIZE < FULL_RATE as usize * 3 {
         return None;
     }
     let hz_per_bin = FULL_RATE as f64 / SIZE as f64;
@@ -419,6 +408,8 @@ mod tests {
         assert!(f("/krya x2").ends_with("asetrate=96000,aresample=48000"));
         assert!(f("/krya x2 p0").ends_with("aresample=48000,atempo=2.000000"));
         assert!(f("/krya r").ends_with("areverse"));
+        let phone = f("/krya f300-3k");
+        assert!(phone.ends_with("highpass=f=300,lowpass=f=3000,highpass=f=300,lowpass=f=3000"));
         assert!(f("/krya p12").ends_with("asetrate=96000,aresample=48000,atempo=0.500000"));
         assert_eq!(
             tempo(0.2),

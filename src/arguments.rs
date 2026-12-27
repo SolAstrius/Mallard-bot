@@ -216,6 +216,25 @@ pub struct AudioArguments {
     /// Semitones.
     pub pitch: Option<f64>,
     pub reverse: bool,
+    /// Frequencies in Hz, either end open.
+    pub band: Option<(Option<f64>, Option<f64>)>,
+    /// `/spectro` only: linear frequency scale.
+    pub linear: bool,
+}
+
+/// `200`, `4k`, or nothing for an open end.
+fn parse_hz(text: &str) -> Option<Option<f64>> {
+    if text.is_empty() {
+        return Some(None);
+    }
+    let kilo = text.strip_suffix(['k', 'к']);
+    let value: f64 = kilo.unwrap_or(text).parse().ok()?;
+    let hz = if kilo.is_some() {
+        value * 1000.0
+    } else {
+        value
+    };
+    (value >= 0.0 && hz <= 24000.0).then_some(Some(hz))
 }
 
 pub fn parse_audio_arguments(line: &str) -> Result<AudioArguments, ProcessingError> {
@@ -226,6 +245,18 @@ pub fn parse_audio_arguments(line: &str) -> Result<AudioArguments, ProcessingErr
         let unknown = || err_args(format!("\"{word}\" не подходит как аргумент для команды."));
         let (letter, repeated) = if word == "r" {
             ("r", std::mem::replace(&mut out.reverse, true))
+        } else if word == "l" {
+            ("l", std::mem::replace(&mut out.linear, true))
+        } else if let Some((low, high)) = word.strip_prefix('f').and_then(|f| f.split_once('-')) {
+            let band = parse_hz(low).zip(parse_hz(high)).ok_or_else(unknown)?;
+            match band {
+                (None, None) => return Err(unknown()),
+                (Some(a), Some(b)) if a >= b => {
+                    return Err(err_args("Нижняя частота должна быть меньше верхней."));
+                }
+                _ => {}
+            }
+            ("f", out.band.replace(band).is_some())
         } else {
             let c = re.captures(word).ok_or_else(unknown)?;
             let letter = c.get(1).map_or("", |m| m.as_str());
