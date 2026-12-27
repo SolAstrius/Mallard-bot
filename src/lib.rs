@@ -19,6 +19,8 @@ pub mod music_links;
 pub mod nixsearch;
 pub mod nixstatus;
 pub mod plot;
+pub mod pond;
+pub mod pond_bot;
 pub mod quote;
 pub mod responses;
 pub mod sessions;
