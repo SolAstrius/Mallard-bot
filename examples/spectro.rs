@@ -30,9 +30,7 @@ async fn main() -> anyhow::Result<()> {
     )
     .await?;
     println!("bpm: {:?}", audio::bpm(&quick));
-    println!(
-        "key: {}",
-        audio::key(&quick).map_or("-".into(), |k| format!("{k}, sure: {}", k.sure))
-    );
+    let keys = audio::keys(&quick).map(|k| k.map(|k| k.to_string()));
+    println!("keys: {keys:?}");
     Ok(())
 }

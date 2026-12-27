@@ -1127,9 +1127,13 @@ async fn handle_sound(
         Sound::Tempo => {
             let samples =
                 audio::decode(&bytes, &args, audio::ANALYSIS_RATE, audio::ANALYSIS_SECS).await?;
-            let (bpm, key) =
-                tokio::task::spawn_blocking(move || (audio::bpm(&samples), audio::key(&samples)))
-                    .await?;
+            // A few seconds of anything will fit some key.
+            let short = samples.len() < audio::ANALYSIS_RATE as usize * 10;
+            let (bpm, keys) = tokio::task::spawn_blocking(move || {
+                let keys = (!short).then(|| audio::keys(&samples)).flatten();
+                (audio::bpm(&samples), keys)
+            })
+            .await?;
             let bpm = match bpm {
                 Some(b) => match audio::other_bpm(b) {
                     Some(other) => format!("Темп: {b:.0} (или {other:.0})"),
@@ -1137,9 +1141,9 @@ async fn handle_sound(
                 },
                 None => "Темпа не слышно.".to_string(),
             };
-            let key = match key {
-                Some(k) if k.sure => format!("Тональность: {k}"),
-                Some(k) => format!("Тональность: похоже на {k}"),
+            let key = match keys {
+                Some([first, second]) => format!("Тональность: {first}, а может, {second}"),
+                None if short => "Для тональности маловато звука.".to_string(),
                 None => "Тональности не слышно.".to_string(),
             };
             answer(bot, msg, Ok(format!("{bpm}\n{key}"))).await?;

@@ -214,11 +214,11 @@ fn key_of_simple_progressions() {
         let minor = [(r, true), (r + 5, true), (r + 7, false), (r, true)];
         for (chords, is_minor) in [(major, false), (minor, true)] {
             let track: Vec<f32> = chords.iter().flat_map(|(n, m)| chord(*n, *m)).collect();
-            let got = audio::key(&track).unwrap();
+            let [got, _] = audio::keys(&track).unwrap();
             assert_eq!((got.tonic, got.minor), (r as usize % 12, is_minor), "{got}");
         }
     }
-    assert_eq!(audio::key(&vec![0.0; rate as usize * 5]), None);
+    assert_eq!(audio::keys(&vec![0.0; rate as usize * 5]), None);
 }
 
 #[tokio::test]

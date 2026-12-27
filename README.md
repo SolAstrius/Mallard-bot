@@ -24,7 +24,9 @@ Reply `/keep` to a sticker to add it to the chat's own pack. `/snap` and `/qva` 
 ## Sound
 Reply to a voice message, track, video note or video. The syntax is the one from `/qva`.
 * `/krya s5 e12 x0.5 r` cuts, slows down and reverses. Pitch follows speed; `p<semitones>` sets it separately, so `x2 p0` is faster in the same voice.
-* `/spectro` draws a spectrogram and says where the sound was cut off; `/bpm` names tempo and key.
+* `f300-3000` keeps only those frequencies (`f-200`, `f1k-` leave an end open).
+* `/spectro` draws a spectrogram and says where the sound was cut off. `f200-4k` zooms in, `l` makes the scale linear.
+* `/bpm` names the tempo and the two likeliest keys.
 
 ## Without the slash
 `кря` followed by settings does what fits the message you reply to: `кря x0.5 r` changes a voice message, `кря s5 e7 r` makes a sticker from a video, `кря b1` one from a picture. It also stands in for the slash of any command: `кря roll 2d6`. A plain «кря» is still answered with a quack.
