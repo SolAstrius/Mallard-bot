@@ -4,8 +4,8 @@ use deadpool_postgres::{Config, Pool, Runtime};
 use tokio_postgres::NoTls;
 
 use super::{
-    ChabaniRow, ChatPack, DbError, MusicLinkRecord, MusicShare, NixOptRow, NixPkgRow, TaughtReply,
-    Watch,
+    ChabaniRow, ChatPack, DbError, MusicLinkRecord, MusicShare, NixOptRow, NixPkgRow, PondRow,
+    TaughtReply, Watch,
 };
 
 type Result<T> = std::result::Result<T, DbError>;
@@ -161,6 +161,24 @@ CREATE TABLE IF NOT EXISTS watches (
     created_at    BIGINT NOT NULL,
     UNIQUE (chat_id, kind, target, record_type)
 );
+
+CREATE TABLE IF NOT EXISTS pond_players (
+    user_id    BIGINT PRIMARY KEY,
+    step       BIGINT NOT NULL DEFAULT 0,
+    state      TEXT   NOT NULL,
+    pending    TEXT,
+    place      TEXT   NOT NULL,
+    updated_at BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pond_gifts (
+    id         BIGSERIAL PRIMARY KEY,
+    user_id    BIGINT NOT NULL,
+    item       TEXT   NOT NULL,
+    created_at BIGINT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_pond_gifts_user ON pond_gifts(user_id, id);
 ";
 
 impl PgDb {
@@ -928,6 +946,111 @@ impl PgDb {
         c.execute("DELETE FROM watches WHERE chat_id = $1", &[&chat_id])
             .await?;
         Ok(())
+    }
+
+    // ---------- pond ----------
+
+    pub async fn pond_load(&self, user: i64) -> Result<Option<PondRow>> {
+        let c = self.conn().await?;
+        let row = c
+            .query_opt(
+                "SELECT step, state, pending FROM pond_players WHERE user_id = $1",
+                &[&user],
+            )
+            .await?;
+        Ok(row.map(|r| PondRow {
+            step: r.get(0),
+            state: r.get(1),
+            pending: r.get(2),
+        }))
+    }
+
+    pub async fn pond_offer(&self, user: i64, row: &PondRow, place: &str, now: i64) -> Result<()> {
+        let c = self.conn().await?;
+        c.execute(
+            "INSERT INTO pond_players(user_id, step, state, pending, place, updated_at)
+             VALUES($1, $2, $3, $4, $5, $6)
+             ON CONFLICT(user_id) DO UPDATE SET pending = EXCLUDED.pending
+             WHERE pond_players.step = EXCLUDED.step",
+            &[&user, &row.step, &row.state, &row.pending, &place, &now],
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn pond_commit(
+        &self,
+        user: i64,
+        step: i64,
+        state: &str,
+        place: &str,
+        now: i64,
+    ) -> Result<bool> {
+        let c = self.conn().await?;
+        let n = c
+            .execute(
+                "UPDATE pond_players
+                 SET step = step + 1, state = $3, pending = NULL, place = $4, updated_at = $5
+                 WHERE user_id = $1 AND step = $2",
+                &[&user, &step, &state, &place, &now],
+            )
+            .await?;
+        Ok(n > 0)
+    }
+
+    pub async fn pond_gift(&self, user: i64) -> Result<Option<(i64, String)>> {
+        let c = self.conn().await?;
+        let row = c
+            .query_opt(
+                "SELECT id, item FROM pond_gifts WHERE user_id = $1 ORDER BY id LIMIT 1",
+                &[&user],
+            )
+            .await?;
+        Ok(row.map(|r| (r.get(0), r.get(1))))
+    }
+
+    pub async fn pond_gift_remove(&self, id: i64) -> Result<()> {
+        let c = self.conn().await?;
+        c.execute("DELETE FROM pond_gifts WHERE id = $1", &[&id])
+            .await?;
+        Ok(())
+    }
+
+    pub async fn pond_throw(
+        &self,
+        from: i64,
+        item: &str,
+        place: Option<&str>,
+        since: i64,
+        now: i64,
+    ) -> Result<()> {
+        let c = self.conn().await?;
+        let to: i64 = c
+            .query_opt(
+                "SELECT user_id FROM pond_players
+                 WHERE user_id <> $1 AND updated_at >= $2 AND step > 0
+                 ORDER BY (place = COALESCE($3, '')) DESC, RANDOM() LIMIT 1",
+                &[&from, &since, &place],
+            )
+            .await?
+            .map_or(from, |r| r.get(0));
+        c.execute(
+            "INSERT INTO pond_gifts(user_id, item, created_at) VALUES($1, $2, $3)",
+            &[&to, &item, &now],
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn pond_stats(&self) -> Result<(i64, i64)> {
+        let c = self.conn().await?;
+        let r = c
+            .query_one(
+                "SELECT COUNT(*), COALESCE(SUM(step), 0)::BIGINT FROM pond_players WHERE step > 0",
+                &[],
+            )
+            .await?;
+        Ok((r.get(0), r.get(1)))
     }
 
     // ---------- chat membership + tea visibility ----------

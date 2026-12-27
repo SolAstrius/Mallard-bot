@@ -92,4 +92,6 @@ pub enum Command {
     Triggers(String),
     #[command(hide)]
     Reload,
+    #[command(hide)]
+    Pond,
 }

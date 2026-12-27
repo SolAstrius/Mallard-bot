@@ -5,8 +5,8 @@ use rusqlite::{Connection, OptionalExtension};
 use tokio::sync::Mutex;
 
 use super::{
-    ChabaniRow, ChatPack, DbError, MusicLinkRecord, MusicShare, NixOptRow, NixPkgRow, TaughtReply,
-    Watch,
+    ChabaniRow, ChatPack, DbError, MusicLinkRecord, MusicShare, NixOptRow, NixPkgRow, PondRow,
+    TaughtReply, Watch,
 };
 
 type DbResult<T> = std::result::Result<T, DbError>;
@@ -235,6 +235,24 @@ CREATE TABLE IF NOT EXISTS watches (
     created_at    INTEGER NOT NULL,
     UNIQUE (chat_id, kind, target, record_type)
 );
+
+CREATE TABLE IF NOT EXISTS pond_players (
+    user_id    INTEGER PRIMARY KEY,
+    step       INTEGER NOT NULL DEFAULT 0,
+    state      TEXT   NOT NULL,
+    pending    TEXT,
+    place      TEXT   NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pond_gifts (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL,
+    item       TEXT   NOT NULL,
+    created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_pond_gifts_user ON pond_gifts(user_id, id);
 
 -- Legacy per-user opt-in for the original gossip prototype. No longer read
 -- or written; replaced by per-chat `cha_chat_settings.tea_aware`. Kept so
@@ -1030,6 +1048,127 @@ impl SqliteDb {
         self.with_conn(move |c| {
             c.execute("DELETE FROM watches WHERE chat_id = ?1", [chat_id])
                 .map(drop)
+        })
+        .await
+    }
+
+    // ---------- pond ----------
+
+    pub async fn pond_load(&self, user: i64) -> DbResult<Option<PondRow>> {
+        self.with_conn(move |c| {
+            c.query_row(
+                "SELECT step, state, pending FROM pond_players WHERE user_id = ?1",
+                [user],
+                |r| {
+                    Ok(PondRow {
+                        step: r.get(0)?,
+                        state: r.get(1)?,
+                        pending: r.get(2)?,
+                    })
+                },
+            )
+            .optional()
+        })
+        .await
+    }
+
+    pub async fn pond_offer(
+        &self,
+        user: i64,
+        row: &PondRow,
+        place: &str,
+        now: i64,
+    ) -> DbResult<()> {
+        let (row, place) = (row.clone(), place.to_string());
+        self.with_conn(move |c| {
+            c.execute(
+                "INSERT INTO pond_players(user_id, step, state, pending, place, updated_at)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(user_id) DO UPDATE SET pending = excluded.pending
+                 WHERE pond_players.step = excluded.step",
+                rusqlite::params![user, row.step, row.state, row.pending, place, now],
+            )
+            .map(drop)
+        })
+        .await
+    }
+
+    pub async fn pond_commit(
+        &self,
+        user: i64,
+        step: i64,
+        state: &str,
+        place: &str,
+        now: i64,
+    ) -> DbResult<bool> {
+        let (state, place) = (state.to_string(), place.to_string());
+        self.with_conn(move |c| {
+            c.execute(
+                "UPDATE pond_players
+                 SET step = step + 1, state = ?3, pending = NULL, place = ?4, updated_at = ?5
+                 WHERE user_id = ?1 AND step = ?2",
+                rusqlite::params![user, step, state, place, now],
+            )
+            .map(|n| n > 0)
+        })
+        .await
+    }
+
+    pub async fn pond_gift(&self, user: i64) -> DbResult<Option<(i64, String)>> {
+        self.with_conn(move |c| {
+            c.query_row(
+                "SELECT id, item FROM pond_gifts WHERE user_id = ?1 ORDER BY id LIMIT 1",
+                [user],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+        })
+        .await
+    }
+
+    pub async fn pond_gift_remove(&self, id: i64) -> DbResult<()> {
+        self.with_conn(move |c| {
+            c.execute("DELETE FROM pond_gifts WHERE id = ?1", [id])
+                .map(drop)
+        })
+        .await
+    }
+
+    pub async fn pond_throw(
+        &self,
+        from: i64,
+        item: &str,
+        place: Option<&str>,
+        since: i64,
+        now: i64,
+    ) -> DbResult<()> {
+        let (item, place) = (item.to_string(), place.map(str::to_string));
+        self.with_conn(move |c| {
+            let to: Option<i64> = c
+                .query_row(
+                    "SELECT user_id FROM pond_players
+                     WHERE user_id <> ?1 AND updated_at >= ?2 AND step > 0
+                     ORDER BY (place = COALESCE(?3, '')) DESC, RANDOM() LIMIT 1",
+                    rusqlite::params![from, since, place],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            c.execute(
+                "INSERT INTO pond_gifts(user_id, item, created_at) VALUES(?1, ?2, ?3)",
+                rusqlite::params![to.unwrap_or(from), item, now],
+            )
+            .map(drop)
+        })
+        .await
+    }
+
+    pub async fn pond_stats(&self) -> DbResult<(i64, i64)> {
+        self.with_conn(|c| {
+            c.query_row(
+                "SELECT COUNT(*), COALESCE(SUM(step), 0) FROM pond_players WHERE step > 0",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
         })
         .await
     }

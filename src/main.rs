@@ -117,6 +117,11 @@ async fn main() -> anyhow::Result<()> {
         .and_then(|s| s.parse::<u32>().ok())
         .unwrap_or(20 * 1024 * 1024);
 
+    match mallard_bot::pond::reload() {
+        Ok(Some(n)) => log::info!("pond: {n} stories"),
+        Ok(None) => log::info!("pond: no story file, the game is off"),
+        Err(e) => log::warn!("pond: {e}"),
+    }
     mallard_bot::digest::spawn(bot.clone(), db.clone());
     mallard_bot::watches::spawn(bot.clone(), db.clone());
 

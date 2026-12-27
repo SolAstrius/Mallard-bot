@@ -378,6 +378,7 @@ pub fn build_dispatcher(
         )
         .branch(Update::filter_message().endpoint(handle_text))
         .branch(Update::filter_inline_query().endpoint(handle_inline))
+        .branch(Update::filter_chosen_inline_result().endpoint(crate::pond_bot::chosen))
         // Swallow membership / chat-admin updates so they don't log as
         // "unhandled". Nothing to do for them.
         .branch(Update::filter_my_chat_member().endpoint(noop_chat_member))
@@ -471,6 +472,11 @@ async fn handle_text(
     config: BotConfig,
 ) -> anyhow::Result<()> {
     track_membership(&msg, &config).await;
+    // Pond cards say «крякаете»; answering each press with a quack is too much.
+    let own = |b: &teloxide::types::User| b.username.as_deref() == Some(&config.bot_username);
+    if msg.via_bot.as_ref().is_some_and(own) && msg.reply_markup().is_some() {
+        return Ok(());
+    }
     ambient_fenced(
         &bot,
         &msg,
@@ -755,6 +761,7 @@ async fn handle_command(
         Command::Unwatch(r) => format!("unwatch {r}").trim().to_string(),
         Command::Triggers(r) => format!("triggers {r}").trim().to_string(),
         Command::Reload => "reload".to_string(),
+        Command::Pond => "pond".to_string(),
     };
     let reply_kind = msg.reply_to_message().map(describe_media).unwrap_or("none");
     log::info!(
@@ -826,6 +833,11 @@ async fn handle_command(
             answer(&bot, &msg, reply).await
         }
         Command::Reload => handle_reload(&bot, &msg, &config).await,
+        Command::Pond => match crate::pond_bot::handle(&bot, &msg, &config).await {
+            Ok(None) => Ok(()),
+            Ok(Some(text)) => answer(&bot, &msg, Ok(text)).await,
+            Err(e) => Err(e),
+        },
     };
     if let Err(e) = result {
         let body = if let Some(pe) = e.downcast_ref::<ProcessingError>() {
@@ -1249,7 +1261,7 @@ async fn handle_voice(
     Ok(())
 }
 
-fn replied_document(msg: &Message) -> Option<&teloxide::types::Document> {
+pub(crate) fn replied_document(msg: &Message) -> Option<&teloxide::types::Document> {
     match &msg.reply_to_message()?.kind {
         MessageKind::Common(c) => match &c.media_kind {
             MediaKind::Document(d) => Some(&d.document),
@@ -1633,9 +1645,11 @@ async fn handle_inline(
     // anyway, and the result describes itself).
     if query.is_empty() {
         let creature = { mallard.lock().await.get_creature().to_string() };
-        let results = vec![inline_creature_result(&creature, None)];
+        let mut results = crate::pond_bot::menu(&config.db, user_id).await;
+        let cache_time = if results.is_empty() { 60 * 60 * 3 } else { 0 };
+        results.push(inline_creature_result(&creature, None));
         bot.answer_inline_query(q.id, results)
-            .cache_time(60 * 60 * 3)
+            .cache_time(cache_time)
             .is_personal(true)
             .await?;
         return Ok(());

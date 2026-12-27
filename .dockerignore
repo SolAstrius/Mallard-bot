@@ -5,3 +5,4 @@ target
 *.pyc
 media
 *.dat
+content/pond.toml

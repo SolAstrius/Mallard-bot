@@ -72,6 +72,9 @@ spec:
             # Packs uploaded with /reload are saved here.
             - name: MALLARD_TRIGGERS_PATH
               value: /app/data/triggers.toml
+            # The pond's stories, kept out of the repo. /pond reloads them.
+            - name: MALLARD_POND_PATH
+              value: /app/data/pond.toml
           volumeMounts:
             # ConfigMap ca-bundle-trimmed is created out-of-band.
             - name: ca-trimmed

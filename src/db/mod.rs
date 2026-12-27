@@ -156,6 +156,15 @@ pub struct Watch {
     pub pending_value: Option<String>,
 }
 
+/// A player of the pond. `state` and `pending` are JSON owned by
+/// [`crate::pond_bot`]; `step` counts applied presses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PondRow {
+    pub step: i64,
+    pub state: String,
+    pub pending: Option<String>,
+}
+
 #[derive(Clone)]
 pub enum Db {
     Sqlite(SqliteDb),
@@ -500,6 +509,81 @@ impl Db {
         }
     }
 
+    pub async fn pond_load(&self, user: i64) -> Result<Option<PondRow>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.pond_load(user).await,
+            Self::Postgres(p) => p.pond_load(user).await,
+        }
+    }
+
+    /// Store what the next press can do, creating the player if needed.
+    pub async fn pond_offer(
+        &self,
+        user: i64,
+        row: &PondRow,
+        place: &str,
+        now: i64,
+    ) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.pond_offer(user, row, place, now).await,
+            Self::Postgres(p) => p.pond_offer(user, row, place, now).await,
+        }
+    }
+
+    /// Apply press number `step`; false if it was applied before.
+    pub async fn pond_commit(
+        &self,
+        user: i64,
+        step: i64,
+        state: &str,
+        place: &str,
+        now: i64,
+    ) -> Result<bool, DbError> {
+        match self {
+            Self::Sqlite(s) => s.pond_commit(user, step, state, place, now).await,
+            Self::Postgres(p) => p.pond_commit(user, step, state, place, now).await,
+        }
+    }
+
+    /// Oldest item waiting for this player.
+    pub async fn pond_gift(&self, user: i64) -> Result<Option<(i64, String)>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.pond_gift(user).await,
+            Self::Postgres(p) => p.pond_gift(user).await,
+        }
+    }
+
+    pub async fn pond_gift_remove(&self, id: i64) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.pond_gift_remove(id).await,
+            Self::Postgres(p) => p.pond_gift_remove(id).await,
+        }
+    }
+
+    /// Hand an item to a random player active after `since`, preferably one in
+    /// `place`; back to the thrower if there is nobody.
+    pub async fn pond_throw(
+        &self,
+        from: i64,
+        item: &str,
+        place: Option<&str>,
+        since: i64,
+        now: i64,
+    ) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.pond_throw(from, item, place, since, now).await,
+            Self::Postgres(p) => p.pond_throw(from, item, place, since, now).await,
+        }
+    }
+
+    /// Players and presses.
+    pub async fn pond_stats(&self) -> Result<(i64, i64), DbError> {
+        match self {
+            Self::Sqlite(s) => s.pond_stats().await,
+            Self::Postgres(p) => p.pond_stats().await,
+        }
+    }
+
     pub async fn touch_chat_member(
         &self,
         user_id: i64,
@@ -556,6 +640,9 @@ impl Db {
 }
 
 #[cfg(test)]
+pub(crate) use tests::backends as test_backends;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -592,7 +679,7 @@ mod tests {
     }
     /// SQLite always; Postgres too when `MALLARD_TEST_DATABASE_URL` points at
     /// an empty database.
-    async fn backends() -> Vec<(tempfile::TempDir, Db)> {
+    pub async fn backends() -> Vec<(tempfile::TempDir, Db)> {
         let dir = tempfile::tempdir().unwrap();
         let sqlite = Db::open_sqlite(&dir.path().join("mallard.db")).unwrap();
         let mut out = vec![(dir, sqlite)];
