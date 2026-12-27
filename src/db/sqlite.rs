@@ -5,8 +5,8 @@ use rusqlite::{Connection, OptionalExtension};
 use tokio::sync::Mutex;
 
 use super::{
-    ChabaniRow, ChatPack, DbError, MusicLinkRecord, MusicShare, NixOptRow, NixPkgRow, PondRow,
-    TaughtReply, Watch,
+    ChabaniRow, ChatPack, CrowdQuery, DbError, MusicLinkRecord, MusicShare, NixOptRow, NixPkgRow,
+    PondCrowd, PondRow, TaughtReply, Watch,
 };
 
 type DbResult<T> = std::result::Result<T, DbError>;
@@ -1158,6 +1158,49 @@ impl SqliteDb {
                 rusqlite::params![to.unwrap_or(from), item, now],
             )
             .map(drop)
+        })
+        .await
+    }
+
+    pub async fn pond_give(&self, to: i64, item: &str, now: i64) -> DbResult<()> {
+        let item = item.to_string();
+        self.with_conn(move |c| {
+            c.execute(
+                "INSERT INTO pond_gifts(user_id, item, created_at) VALUES(?1, ?2, ?3)",
+                rusqlite::params![to, item, now],
+            )
+            .map(drop)
+        })
+        .await
+    }
+
+    pub async fn pond_crowd(&self, q: &CrowdQuery) -> DbResult<PondCrowd> {
+        let q = q.clone();
+        self.with_conn(move |c| {
+            c.query_row(
+                "SELECT
+                   (SELECT COUNT(*) FROM pond_players WHERE step > 0 AND updated_at >= ?5),
+                   EXISTS(SELECT 1 FROM pond_players
+                          WHERE user_id <> ?1 AND place = ?2 AND updated_at >= ?5),
+                   EXISTS(SELECT 1 FROM pond_players
+                          WHERE user_id <> ?1 AND place = ?3 AND updated_at >= ?6),
+                   (SELECT user_id FROM pond_players
+                    WHERE user_id <> ?1 AND place = ?4 AND step > 0 AND updated_at >= ?5
+                    ORDER BY updated_at DESC, user_id LIMIT 1),
+                   (SELECT state FROM pond_players
+                    WHERE user_id <> ?1 AND place = ?4 AND step > 0 AND updated_at >= ?5
+                    ORDER BY updated_at DESC, user_id LIMIT 1)",
+                rusqlite::params![q.user, q.trap, q.rooms, q.pond, q.since, q.lately],
+                |r| {
+                    let neighbour: Option<i64> = r.get(3)?;
+                    Ok(PondCrowd {
+                        active: r.get(0)?,
+                        stuck: r.get(1)?,
+                        company: r.get(2)?,
+                        neighbour: neighbour.zip(r.get(4)?),
+                    })
+                },
+            )
         })
         .await
     }

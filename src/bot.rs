@@ -1645,11 +1645,21 @@ async fn handle_inline(
     // anyway, and the result describes itself).
     if query.is_empty() {
         let creature = { mallard.lock().await.get_creature().to_string() };
-        let mut results = crate::pond_bot::menu(&config.db, user_id).await;
+        let mut results = crate::pond_bot::menu(&config.db, user_id, "").await;
         let cache_time = if results.is_empty() { 60 * 60 * 3 } else { 0 };
         results.push(inline_creature_result(&creature, None));
         bot.answer_inline_query(q.id, results)
             .cache_time(cache_time)
+            .is_personal(true)
+            .await?;
+        return Ok(());
+    }
+
+    // Someone playing the pond's text adventure is typing a command.
+    let results = crate::pond_bot::menu(&config.db, user_id, query).await;
+    if !results.is_empty() {
+        bot.answer_inline_query(q.id, results)
+            .cache_time(0)
             .is_personal(true)
             .await?;
         return Ok(());

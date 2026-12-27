@@ -34,7 +34,7 @@ Reply `/keep` to a sticker to add it to the chat's own pack. `/snap` and `/qva` 
 * `/watch dns example.com MX` and `/watch nix nixos-unstable` post to the chat when the record or channel changes. `/unwatch <number>` stops.
 
 ## Pond
-An inline game: type the bot's name in any chat. Its places and stories come from a file at `$MALLARD_POND_PATH` that isn't in this repo; without it the game is off. The bot admin loads a new version by replying `/pond` to the file, and `cargo run --example pond_sim -- <file>` plays one at random. Presses only count with inline feedback at 100% (`/setinlinefeedback` in @BotFather).
+An inline game: type the bot's name in any chat. Its places and stories come from a file at `$MALLARD_POND_PATH` that isn't in this repo; without it the game is off. The bot admin loads a new version by replying `/pond` to the file, and `cargo run --example pond_sim -- <file>` plays one at random. Presses only count with inline feedback enabled (`/setinlinefeedback` in @BotFather). The file can also hold a text adventure, where players type commands after the bot's name.
 
 # Tests
 `cargo test -- --test-threads=1`. Set `MALLARD_TEST_DATABASE_URL` to an empty Postgres database to run the storage tests there too; `--include-ignored` adds live lookups.

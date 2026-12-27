@@ -13,6 +13,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
 use rand::Rng;
+
+use crate::adventure::{Facts, Memory, Player, Send, World};
 use serde::{Deserialize, Serialize};
 
 // ---------- the story file ----------
@@ -31,6 +33,8 @@ pub struct Pond {
     pub item: BTreeMap<String, Item>,
     #[serde(rename = "story")]
     pub stories: Vec<Story>,
+    /// The rooms behind the door.
+    pub adventure: Option<World>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -38,6 +42,8 @@ pub struct Pond {
 pub struct Place {
     pub verb: String,
     pub button: String,
+    /// First line for a player looking in from outside.
+    pub seen: Option<String>,
     /// Card for standing still; the verb if absent.
     pub wait: Option<String>,
     /// Story that starts on arrival.
@@ -98,6 +104,9 @@ pub struct Step {
     pub stop: Vec<String>,
     /// Place to move to.
     pub go: Option<String>,
+    /// Through the door into the adventure's first room.
+    #[serde(default)]
+    pub enter: bool,
     /// Next step; the following one if absent, `end` to finish.
     pub then: Option<String>,
     #[serde(default)]
@@ -110,7 +119,7 @@ fn one() -> u32 {
     1
 }
 
-/// Conditions: `story`, `story.step`, `gift.item`, each optionally with a
+/// Conditions: `story`, `story.step`, `ended.story`, `gift.item`, each optionally with a
 /// leading `!`. All of them have to hold.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -120,6 +129,10 @@ pub struct Branch {
 }
 
 const END: &str = "end";
+/// Set once the player has been through the door.
+const BEEN: &str = "been";
+/// [`Pond::whereabouts`] of everyone in the adventure.
+pub const ROOMS: &str = "@rooms";
 
 pub fn parse(src: &str) -> Result<Pond, String> {
     let pond: Pond = toml::from_str(src).map_err(|e| format!("toml: {e}"))?;
@@ -174,6 +187,9 @@ impl Pond {
                         false => Err(format!("{at}: нет предмета {item:?}")),
                     };
                 }
+                if let Some(id) = c.strip_prefix("ended.") {
+                    return story(id, at);
+                }
                 let (id, st) = c.split_once('.').unwrap_or((c, ""));
                 let other = self
                     .story(id)
@@ -203,12 +219,33 @@ impl Pond {
                     step(to, &x.id)?;
                 }
                 x.stop.iter().try_for_each(|o| story(o, &at))?;
+                if x.enter && self.adventure.is_none() {
+                    return Err(format!("{at}: enter есть, а adventure нет"));
+                }
                 if let Some(p) = &x.go {
                     place(p, &at)?;
                 }
                 if let Some(i) = x.give.iter().find(|i| !self.item.contains_key(*i)) {
                     return Err(format!("{at}: нет предмета {i:?}"));
                 }
+            }
+        }
+        if let Some(world) = &self.adventure {
+            world.validate(
+                |p| self.place.contains_key(p),
+                |c| match c.strip_prefix("ended.") {
+                    Some(id) => self.story(id).is_some(),
+                    None => self.item.contains_key(c),
+                },
+            )?;
+            let unknown = |i: &&String| !self.item.contains_key(*i);
+            if let Some(i) = world
+                .acts
+                .iter()
+                .filter_map(|a| a.drop.as_ref())
+                .find(unknown)
+            {
+                return Err(format!("act: нет предмета {i:?}"));
             }
         }
         Ok(())
@@ -230,6 +267,9 @@ pub struct State {
     /// Press on which a story last ended.
     #[serde(default)]
     pub ended: BTreeMap<String, u64>,
+    /// The adventure; outlives trips back to the pond.
+    #[serde(default)]
+    pub memory: Memory,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -243,6 +283,8 @@ pub enum Action {
     Move,
     Wait,
     Throw(String),
+    /// Back through the door.
+    Door,
 }
 
 impl Action {
@@ -251,6 +293,7 @@ impl Action {
             Self::Move => "move".to_string(),
             Self::Wait => "wait".to_string(),
             Self::Throw(item) => format!("throw.{item}"),
+            Self::Door => "door".to_string(),
         }
     }
 }
@@ -263,6 +306,9 @@ pub struct Outcome {
     /// Item to hand to another player.
     #[serde(default)]
     pub thrown: Option<String>,
+    /// To the one seen from the rooms, not to anyone.
+    #[serde(default)]
+    pub to_neighbour: bool,
     /// The offered gift was used up.
     #[serde(default)]
     pub took_gift: bool,
@@ -276,7 +322,75 @@ impl Pond {
             items: BTreeSet::new(),
             threads: BTreeMap::new(),
             ended: BTreeMap::new(),
+            memory: Memory::default(),
         }
+    }
+
+    /// The rooms, if that is where the player is.
+    pub fn rooms(&self, state: &State) -> Option<&World> {
+        state.memory.room.as_ref().and(self.adventure.as_ref())
+    }
+
+    /// Where storage says the player is.
+    pub fn whereabouts<'s>(&self, state: &'s State) -> &'s str {
+        match state.memory.room {
+            Some(_) => ROOMS,
+            None => &state.place,
+        }
+    }
+
+    /// Lines another player would see looking at this one.
+    pub fn seen_from_outside(&self, state: &State) -> String {
+        let p = Press::new(self, state, None);
+        let seen = self.place_of(state).seen.as_deref();
+        let lines: Vec<&str> = seen.into_iter().chain(p.lines()).collect();
+        lines.join("\n")
+    }
+
+    /// Commands the current room offers.
+    pub fn room_menu(&self, state: &State, facts: &Facts) -> Vec<String> {
+        let Some(world) = self.rooms(state) else {
+            return Vec::new();
+        };
+        let mut memory = state.memory.clone();
+        let player = Player {
+            memory: &mut memory,
+            items: &state.items,
+            ended: &state.ended,
+        };
+        let menu = world.menu(&player, facts);
+        menu.into_iter().map(str::to_string).collect()
+    }
+
+    /// Answer a typed command. `None` outside the rooms.
+    pub fn say(&self, state: &State, text: &str, facts: &Facts) -> Option<Outcome> {
+        let world = self.rooms(state)?;
+        let mut memory = state.memory.clone();
+        let reply = world.say(
+            &mut Player {
+                memory: &mut memory,
+                items: &state.items,
+                ended: &state.ended,
+            },
+            text,
+            facts,
+        );
+        let mut p = Press::new(self, state, None);
+        p.state.presses += 1;
+        p.state.memory = memory;
+        if let Some(item) = reply.drop.as_deref().and_then(|i| self.item.get(i)) {
+            p.stop(&item.story);
+        }
+        if let Some(place) = &reply.leave {
+            p.arrive(place);
+        }
+        Some(Outcome {
+            state: p.state,
+            card: reply.card,
+            thrown: reply.drop.filter(|_| reply.send.is_some()),
+            to_neighbour: reply.send == Some(Send::Neighbour),
+            took_gift: false,
+        })
     }
 
     /// Menu entries for this state: action and label.
@@ -290,7 +404,15 @@ impl Pond {
                 out.push((Action::Throw(id.clone()), item.throw.clone()));
             }
         }
+        if let Some(world) = self.adventure.as_ref().filter(|_| self.door_open(state)) {
+            out.push((Action::Door, world.door.clone()));
+        }
         out
+    }
+
+    /// Found the door before and is standing in the pond.
+    fn door_open(&self, state: &State) -> bool {
+        state.memory.flags.contains(BEEN) && state.place == self.start
     }
 
     /// A place where someone is stuck until this item falls on them.
@@ -303,7 +425,10 @@ impl Pond {
     }
 
     pub fn button(&self, state: &State) -> &str {
-        &self.place_of(state).button
+        match self.rooms(state) {
+            Some(world) => &world.button,
+            None => &self.place_of(state).button,
+        }
     }
 
     /// A player may be standing somewhere a newer file no longer has.
@@ -321,19 +446,33 @@ impl Pond {
         gift: Option<&str>,
         rng: &mut impl Rng,
     ) -> Outcome {
-        let mut p = Press {
-            pond: self,
-            state: state.clone(),
-            gift: gift.map(str::to_string),
-            took_gift: false,
-            head: None,
-        };
+        let mut p = Press::new(self, state, gift);
         if !self.place.contains_key(&p.state.place) {
             p.state.place = self.start.clone();
         }
         p.state.presses += 1;
         let mut thrown = None;
 
+        if let (Action::Door, true, Some(world)) =
+            (action, self.door_open(&p.state), &self.adventure)
+        {
+            p.state.memory.room = Some(world.start.clone());
+            let card = world.look(
+                &Player {
+                    memory: &mut p.state.memory.clone(),
+                    items: &p.state.items,
+                    ended: &p.state.ended,
+                },
+                &Facts::default(),
+            );
+            return Outcome {
+                state: p.state,
+                card,
+                thrown: None,
+                to_neighbour: false,
+                took_gift: false,
+            };
+        }
         if let Action::Throw(id) = action {
             if let (true, Some(item)) = (p.state.items.contains(id), self.item.get(id)) {
                 p.stop(&item.story);
@@ -359,7 +498,12 @@ impl Pond {
             }
             .clone()
         });
-        for line in p.lines() {
+        // Nothing from the pond follows through the door.
+        let lines = match p.state.memory.room {
+            Some(_) => Vec::new(),
+            None => p.lines(),
+        };
+        for line in lines {
             card.push('\n');
             card.push_str(line);
         }
@@ -367,6 +511,7 @@ impl Pond {
             state: p.state,
             card,
             thrown,
+            to_neighbour: false,
             took_gift: p.took_gift,
         }
     }
@@ -382,6 +527,25 @@ struct Press<'p> {
 }
 
 impl<'p> Press<'p> {
+    fn new(pond: &'p Pond, state: &State, gift: Option<&str>) -> Self {
+        Self {
+            pond,
+            state: state.clone(),
+            gift: gift.map(str::to_string),
+            took_gift: false,
+            head: None,
+        }
+    }
+
+    /// Move to a place and start the story that greets there.
+    fn arrive(&mut self, place: &str) {
+        self.state.place = place.to_string();
+        let greeting = self.pond.place.get(place).and_then(|p| p.story.as_deref());
+        if let Some(story) = greeting.and_then(|id| self.pond.story(id)) {
+            self.enter(story, &story.steps[0].id);
+        }
+    }
+
     /// Stories running where the player is, in file order.
     fn here(&self) -> Vec<&'p Story> {
         let pond = self.pond;
@@ -463,6 +627,8 @@ impl<'p> Press<'p> {
         };
         let is = if let Some(item) = cond.strip_prefix("gift.") {
             self.gift.as_deref() == Some(item)
+        } else if let Some(story) = cond.strip_prefix("ended.") {
+            self.state.ended.contains_key(story)
         } else {
             let (story, step) = cond.split_once('.').unwrap_or((cond, ""));
             self.state
@@ -493,14 +659,11 @@ impl<'p> Press<'p> {
             self.head = Some(head.clone());
         }
         if let Some(place) = &step.go {
-            self.state.place = place.clone();
-            if let Some(arrival) = self.pond.place[place]
-                .story
-                .as_deref()
-                .and_then(|id| self.pond.story(id))
-            {
-                self.enter(arrival, &arrival.steps[0].id);
-            }
+            self.arrive(place);
+        }
+        if let Some(world) = self.pond.adventure.as_ref().filter(|_| step.enter) {
+            self.state.memory.room = Some(world.start.clone());
+            self.state.memory.flags.insert(BEEN.to_string());
         }
     }
 

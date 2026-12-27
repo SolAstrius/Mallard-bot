@@ -14,13 +14,20 @@ use teloxide::types::{
     InlineQueryResultArticle, InputMessageContent, InputMessageContentText,
 };
 
+use crate::adventure::Facts;
 use crate::bot::{download_file, now_unix, replied_document, BotConfig};
-use crate::db::{Db, PondRow};
+use crate::db::{CrowdQuery, Db, PondRow};
 use crate::pond::{self, Outcome, Pond, State};
 
 const PREFIX: &str = "pond";
 /// Thrown bread only reaches players seen this recently.
 const ACTIVE_SECS: i64 = 30 * 24 * 3600;
+/// Players this recent count as being around.
+const AROUND_SECS: i64 = 7 * 24 * 3600;
+/// Players this recent can knock from the other side.
+const NEARBY_SECS: i64 = 10 * 60;
+const TYPED: &str = "say";
+const PICKED: &str = "pick.";
 
 static OFFERED: AtomicU64 = AtomicU64::new(0);
 static PLAYED: AtomicU64 = AtomicU64::new(0);
@@ -32,12 +39,18 @@ struct Pending {
     outcomes: BTreeMap<String, Outcome>,
 }
 
-/// Menu entries for this player; empty when the game is off or storage fails.
-pub async fn menu(db: &Db, user: UserId) -> Vec<InlineQueryResult> {
+/// Menu entries for this player; empty when the game is off, storage fails,
+/// or `query` is text the game has no use for.
+pub async fn menu(db: &Db, user: UserId, query: &str) -> Vec<InlineQueryResult> {
     let Some(pond) = pond::current() else {
         return Vec::new();
     };
-    match offer(db, &pond, user.0 as i64).await {
+    // Latin words are the bot's other inline commands.
+    let first = query.chars().next();
+    if first.is_some_and(|c| c.is_ascii() && !c.is_ascii_digit()) {
+        return Vec::new();
+    }
+    match offer(db, &pond, user.0 as i64, query).await {
         Ok(menu) => {
             OFFERED.fetch_add(1, Ordering::Relaxed);
             menu.into_iter().map(|e| article(&pond, e)).collect()
@@ -55,13 +68,77 @@ struct Entry {
     outcome: Outcome,
 }
 
-async fn offer(db: &Db, pond: &Pond, user: i64) -> anyhow::Result<Vec<Entry>> {
+/// Where the player stands: their row and a usable state.
+async fn load(db: &Db, pond: &Pond, user: i64) -> anyhow::Result<(Option<PondRow>, State)> {
     let row = db.pond_load(user).await?;
-    let step = row.as_ref().map_or(0, |r| r.step);
     let state = row
         .as_ref()
         .and_then(|r| serde_json::from_str::<State>(&r.state).ok())
         .unwrap_or_else(|| pond.newcomer());
+    Ok((row, state))
+}
+
+async fn facts(db: &Db, pond: &Pond, user: i64) -> anyhow::Result<Facts> {
+    let now = now_unix();
+    let crowd = db
+        .pond_crowd(&CrowdQuery {
+            user,
+            trap: pond.waiting_for("bread").unwrap_or("").to_string(),
+            rooms: pond::ROOMS.to_string(),
+            pond: pond.start.clone(),
+            since: now - AROUND_SECS,
+            lately: now - NEARBY_SECS,
+        })
+        .await?;
+    Ok(Facts {
+        ducks: crowd.active,
+        boiling: crowd.stuck,
+        company: crowd.company,
+        pond: crowd.neighbour.and_then(|(id, state)| {
+            let state: State = serde_json::from_str(&state).ok()?;
+            Some((id, pond.seen_from_outside(&state)))
+        }),
+    })
+}
+
+/// In the rooms every command has one answer, so nothing needs storing: it
+/// is worked out again when the command is sent.
+async fn offer_rooms(
+    db: &Db,
+    pond: &Pond,
+    user: i64,
+    step: i64,
+    state: &State,
+    query: &str,
+) -> anyhow::Result<Vec<Entry>> {
+    let facts = facts(db, pond, user).await?;
+    let commands: Vec<(String, String)> = if query.is_empty() {
+        let menu = pond.room_menu(state, &facts).into_iter().enumerate();
+        menu.map(|(i, c)| (format!("{PICKED}{i}"), c)).collect()
+    } else {
+        vec![(TYPED.to_string(), query.to_string())]
+    };
+    Ok(commands
+        .into_iter()
+        .filter_map(|(action, command)| {
+            Some(Entry {
+                id: format!("{PREFIX}:{step}:{action}"),
+                outcome: pond.say(state, &command, &facts)?,
+                label: command,
+            })
+        })
+        .collect())
+}
+
+async fn offer(db: &Db, pond: &Pond, user: i64, query: &str) -> anyhow::Result<Vec<Entry>> {
+    let (row, state) = load(db, pond, user).await?;
+    let step = row.as_ref().map_or(0, |r| r.step);
+    if pond.rooms(&state).is_some() {
+        return offer_rooms(db, pond, user, step, &state, query).await;
+    }
+    if !query.is_empty() {
+        return Ok(Vec::new());
+    }
     let actions = pond.menu(&state);
 
     let stored = row
@@ -90,7 +167,8 @@ async fn offer(db: &Db, pond: &Pond, user: i64) -> anyhow::Result<Vec<Entry>> {
                 state: serde_json::to_string(&state)?,
                 pending: Some(serde_json::to_string(&pending)?),
             };
-            db.pond_offer(user, &row, &state.place, now_unix()).await?;
+            let place = pond.whereabouts(&state);
+            db.pond_offer(user, &row, place, now_unix()).await?;
             pending
         }
     };
@@ -125,13 +203,23 @@ fn article(pond: &Pond, entry: Entry) -> InlineQueryResult {
 /// A menu entry was sent to a chat. Telegram reports this only while inline
 /// feedback is enabled for the bot in BotFather.
 pub async fn chosen(result: ChosenInlineResult, config: BotConfig) -> anyhow::Result<()> {
-    if let Err(e) = play(&config.db, result.from.id.0 as i64, &result.result_id).await {
+    let Some(pond) = pond::current() else {
+        return Ok(());
+    };
+    let user = result.from.id.0 as i64;
+    if let Err(e) = play(&config.db, &pond, user, &result.result_id, &result.query).await {
         log::warn!("pond press by {}: {e:#}", result.from.id);
     }
     Ok(())
 }
 
-async fn play(db: &Db, user: i64, result_id: &str) -> anyhow::Result<bool> {
+async fn play(
+    db: &Db,
+    pond: &Pond,
+    user: i64,
+    result_id: &str,
+    query: &str,
+) -> anyhow::Result<bool> {
     let mut parts = result_id.splitn(3, ':');
     let (Some(PREFIX), Some(step), Some(action)) = (parts.next(), parts.next(), parts.next())
     else {
@@ -139,33 +227,54 @@ async fn play(db: &Db, user: i64, result_id: &str) -> anyhow::Result<bool> {
     };
     PLAYED.fetch_add(1, Ordering::Relaxed);
     let step: i64 = step.parse()?;
-    let Some(pending) = db
-        .pond_load(user)
-        .await?
-        .filter(|r| r.step == step)
-        .and_then(|r| r.pending)
-    else {
+    let (row, before) = load(db, pond, user).await?;
+    let Some(row) = row.filter(|r| r.step == step) else {
         return Ok(false);
     };
-    let mut pending: Pending = serde_json::from_str(&pending)?;
-    let Some(outcome) = pending.outcomes.remove(action) else {
+    let mut gift = None;
+    let mut neighbour = None;
+    let outcome = if pond.rooms(&before).is_some() {
+        let facts = facts(db, pond, user).await?;
+        let command = match action.strip_prefix(PICKED) {
+            Some(i) => pond
+                .room_menu(&before, &facts)
+                .get(i.parse::<usize>()?)
+                .cloned(),
+            None => Some(query.to_string()),
+        };
+        neighbour = facts.pond.as_ref().map(|(id, _)| *id);
+        command.and_then(|c| pond.say(&before, &c, &facts))
+    } else {
+        let Some(pending) = row.pending else {
+            return Ok(false);
+        };
+        let mut pending: Pending = serde_json::from_str(&pending)?;
+        gift = pending.gift;
+        pending.outcomes.remove(action)
+    };
+    let Some(outcome) = outcome else {
         return Ok(false);
     };
     let state = serde_json::to_string(&outcome.state)?;
     let now = now_unix();
     if !db
-        .pond_commit(user, step, &state, &outcome.state.place, now)
+        .pond_commit(user, step, &state, pond.whereabouts(&outcome.state), now)
         .await?
     {
         return Ok(false);
     }
-    if let (true, Some(id)) = (outcome.took_gift, pending.gift) {
+    if let (true, Some(id)) = (outcome.took_gift, gift) {
         db.pond_gift_remove(id).await?;
     }
     if let Some(item) = &outcome.thrown {
-        let place = pond::current().and_then(|p| p.waiting_for(item).map(str::to_string));
-        db.pond_throw(user, item, place.as_deref(), now - ACTIVE_SECS, now)
-            .await?;
+        match neighbour.filter(|_| outcome.to_neighbour) {
+            Some(to) => db.pond_give(to, item, now).await?,
+            None => {
+                let place = pond.waiting_for(item);
+                db.pond_throw(user, item, place, now - ACTIVE_SECS, now)
+                    .await?
+            }
+        }
     }
     Ok(true)
 }
@@ -204,7 +313,7 @@ pub async fn handle(
                  С запуска: меню {offered}, нажатий {played}"
             );
             if offered >= 5 && played == 0 {
-                out.push_str("\n\nНажатия не приходят. @BotFather → /setinlinefeedback → 100%.");
+                out.push_str("\n\nНажатия не приходят. @BotFather → /setinlinefeedback → Enabled.");
             }
             out
         }
@@ -221,6 +330,7 @@ first_within = 1
 start = "pond"
 [place.pond]
 verb = "Вы плаваете"
+seen = "Там плавают"
 button = "Плавать"
 [item.bread]
 throw = "Бросить"
@@ -257,34 +367,110 @@ lasts = 0
     async fn a_press_applies_once_and_bread_reaches_someone() {
         let pond = pond::parse(FILE).unwrap();
         for (_dir, db) in crate::db::test_backends().await {
-            let menu = offer(&db, &pond, 101).await.unwrap();
+            let menu = offer(&db, &pond, 101, "").await.unwrap();
             assert_eq!(menu[0].outcome.card, "Вы нашли хлеб");
-            let again = offer(&db, &pond, 101).await.unwrap();
+            let again = offer(&db, &pond, 101, "").await.unwrap();
             assert_eq!(cards(&menu), cards(&again));
 
-            assert!(play(&db, 101, "pond:0:move").await.unwrap());
-            assert!(!play(&db, 101, "pond:0:move").await.unwrap());
-            assert!(!play(&db, 101, "something-else").await.unwrap());
-            assert!(!play(&db, 999, "pond:0:move").await.unwrap());
+            assert!(play(&db, &pond, 101, "pond:0:move", "").await.unwrap());
+            assert!(!play(&db, &pond, 101, "pond:0:move", "").await.unwrap());
+            assert!(!play(&db, &pond, 101, "something-else", "").await.unwrap());
+            assert!(!play(&db, &pond, 999, "pond:0:move", "").await.unwrap());
 
             // Alone in the pond: the bread comes back.
-            offer(&db, &pond, 101).await.unwrap();
-            assert!(play(&db, 101, "pond:1:throw.bread").await.unwrap());
+            offer(&db, &pond, 101, "").await.unwrap();
+            assert!(play(&db, &pond, 101, "pond:1:throw.bread", "")
+                .await
+                .unwrap());
             let (id, item) = db.pond_gift(101).await.unwrap().unwrap();
             assert_eq!(item, "bread");
             db.pond_gift_remove(id).await.unwrap();
 
             // With company it goes to the other player.
-            offer(&db, &pond, 202).await.unwrap();
-            play(&db, 202, "pond:0:move").await.unwrap();
-            offer(&db, &pond, 202).await.unwrap();
-            play(&db, 202, "pond:1:throw.bread").await.unwrap();
+            offer(&db, &pond, 202, "").await.unwrap();
+            play(&db, &pond, 202, "pond:0:move", "").await.unwrap();
+            offer(&db, &pond, 202, "").await.unwrap();
+            play(&db, &pond, 202, "pond:1:throw.bread", "")
+                .await
+                .unwrap();
             assert!(db.pond_gift(202).await.unwrap().is_none());
-            let menu = offer(&db, &pond, 101).await.unwrap();
+            let menu = offer(&db, &pond, 101, "").await.unwrap();
             assert_eq!(menu[0].outcome.card, "Упал хлеб");
-            assert!(play(&db, 101, "pond:2:move").await.unwrap());
+            assert!(play(&db, &pond, 101, "pond:2:move", "").await.unwrap());
             assert!(db.pond_gift(101).await.unwrap().is_none());
             assert_eq!(db.pond_stats().await.unwrap(), (2, 5));
+        }
+    }
+    const ROOMS_FILE: &str = r#"
+[adventure]
+start = "hall"
+button = "…"
+door = "Дверь"
+unknown = "Вы хотите {text}"
+[[adventure.verb]]
+id = "look"
+words = ["осмотр"]
+say = "Тут такого нет"
+[[adventure.verb]]
+id = "leave"
+words = ["вернуться"]
+say = "Некуда"
+[adventure.object.window]
+words = ["окн"]
+verb = "look"
+[adventure.room.hall]
+look = [{ say = "Коридор" }]
+menu = [{ say = "Осмотреть окно" }, { say = "Вернуться" }]
+[[adventure.act]]
+verb = ["look"]
+object = "window"
+when = ["@pond"]
+say = "{pond}"
+[[adventure.act]]
+verb = ["leave"]
+leave = "pond"
+say = "Пруд"
+"#;
+
+    #[tokio::test]
+    async fn typed_commands_and_the_pond_next_door() {
+        let first = "give = [\"bread\"]\nthen = \"have\"";
+        assert!(FILE.contains(first));
+        let file = FILE.replace(first, "enter = true\nthen = \"end\"") + ROOMS_FILE;
+        let pond = pond::parse(&file).unwrap();
+        for (_dir, db) in crate::db::test_backends().await {
+            // Someone else plays in the pond.
+            let mut other = pond.newcomer();
+            let thread = pond::Thread {
+                step: "have".into(),
+                left: 0,
+            };
+            other.threads.insert("bread".into(), thread);
+            let row = PondRow {
+                step: 1,
+                state: serde_json::to_string(&other).unwrap(),
+                pending: None,
+            };
+            let later = now_unix() + 60;
+            db.pond_offer(303, &row, "pond", later).await.unwrap();
+
+            offer(&db, &pond, 404, "").await.unwrap();
+            assert!(play(&db, &pond, 404, "pond:0:move", "").await.unwrap());
+            let menu = offer(&db, &pond, 404, "").await.unwrap();
+            let entry = (menu[0].id.as_str(), menu[0].label.as_str());
+            assert_eq!(entry, ("pond:1:pick.0", "Осмотреть окно"));
+            assert_eq!(menu[0].outcome.card, "Там плавают\nХлеб");
+
+            let text = "покрасить окно";
+            let typed = offer(&db, &pond, 404, text).await.unwrap();
+            assert_eq!(typed[0].outcome.card, "Вы хотите покрасить окно");
+            assert!(play(&db, &pond, 404, "pond:1:say", text).await.unwrap());
+            assert!(play(&db, &pond, 404, "pond:2:pick.1", "").await.unwrap());
+
+            // Back in the pond the door is in the menu, and text means nothing.
+            let menu = offer(&db, &pond, 404, "").await.unwrap();
+            assert_eq!(menu.last().unwrap().id, "pond:3:door");
+            assert!(offer(&db, &pond, 404, text).await.unwrap().is_empty());
         }
     }
 }

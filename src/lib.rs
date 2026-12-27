@@ -1,3 +1,4 @@
+pub mod adventure;
 pub mod arguments;
 pub mod bot;
 pub mod calc;

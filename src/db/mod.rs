@@ -165,6 +165,33 @@ pub struct PondRow {
     pub pending: Option<String>,
 }
 
+/// Other players, as one of them can notice them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PondCrowd {
+    /// Everyone active, this player included.
+    pub active: i64,
+    /// Anyone else in the place asked about.
+    pub stuck: bool,
+    /// Anyone else in the rooms lately.
+    pub company: bool,
+    /// The last other player seen in the pond, with their state.
+    pub neighbour: Option<(i64, String)>,
+}
+
+/// What [`Db::pond_crowd`] looks for.
+#[derive(Debug, Clone)]
+pub struct CrowdQuery {
+    pub user: i64,
+    /// Place people get stuck in.
+    pub trap: String,
+    pub rooms: String,
+    pub pond: String,
+    /// Active since.
+    pub since: i64,
+    /// In the rooms since.
+    pub lately: i64,
+}
+
 #[derive(Clone)]
 pub enum Db {
     Sqlite(SqliteDb),
@@ -573,6 +600,22 @@ impl Db {
         match self {
             Self::Sqlite(s) => s.pond_throw(from, item, place, since, now).await,
             Self::Postgres(p) => p.pond_throw(from, item, place, since, now).await,
+        }
+    }
+
+    /// Hand an item to one particular player.
+    pub async fn pond_give(&self, to: i64, item: &str, now: i64) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.pond_give(to, item, now).await,
+            Self::Postgres(p) => p.pond_give(to, item, now).await,
+        }
+    }
+
+    /// What others are doing.
+    pub async fn pond_crowd(&self, q: &CrowdQuery) -> Result<PondCrowd, DbError> {
+        match self {
+            Self::Sqlite(s) => s.pond_crowd(q).await,
+            Self::Postgres(p) => p.pond_crowd(q).await,
         }
     }
 

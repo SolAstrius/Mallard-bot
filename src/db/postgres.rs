@@ -4,8 +4,8 @@ use deadpool_postgres::{Config, Pool, Runtime};
 use tokio_postgres::NoTls;
 
 use super::{
-    ChabaniRow, ChatPack, DbError, MusicLinkRecord, MusicShare, NixOptRow, NixPkgRow, PondRow,
-    TaughtReply, Watch,
+    ChabaniRow, ChatPack, CrowdQuery, DbError, MusicLinkRecord, MusicShare, NixOptRow, NixPkgRow,
+    PondCrowd, PondRow, TaughtReply, Watch,
 };
 
 type Result<T> = std::result::Result<T, DbError>;
@@ -1040,6 +1040,44 @@ impl PgDb {
         )
         .await?;
         Ok(())
+    }
+
+    pub async fn pond_give(&self, to: i64, item: &str, now: i64) -> Result<()> {
+        let c = self.conn().await?;
+        c.execute(
+            "INSERT INTO pond_gifts(user_id, item, created_at) VALUES($1, $2, $3)",
+            &[&to, &item, &now],
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn pond_crowd(&self, q: &CrowdQuery) -> Result<PondCrowd> {
+        let c = self.conn().await?;
+        let r = c
+            .query_one(
+                "SELECT
+                   (SELECT COUNT(*) FROM pond_players WHERE step > 0 AND updated_at >= $5),
+                   EXISTS(SELECT 1 FROM pond_players
+                          WHERE user_id <> $1 AND place = $2 AND updated_at >= $5),
+                   EXISTS(SELECT 1 FROM pond_players
+                          WHERE user_id <> $1 AND place = $3 AND updated_at >= $6),
+                   (SELECT user_id FROM pond_players
+                    WHERE user_id <> $1 AND place = $4 AND step > 0 AND updated_at >= $5
+                    ORDER BY updated_at DESC, user_id LIMIT 1),
+                   (SELECT state FROM pond_players
+                    WHERE user_id <> $1 AND place = $4 AND step > 0 AND updated_at >= $5
+                    ORDER BY updated_at DESC, user_id LIMIT 1)",
+                &[&q.user, &q.trap, &q.rooms, &q.pond, &q.since, &q.lately],
+            )
+            .await?;
+        let neighbour: Option<i64> = r.get(3);
+        Ok(PondCrowd {
+            active: r.get(0),
+            stuck: r.get(1),
+            company: r.get(2),
+            neighbour: neighbour.zip(r.get(4)),
+        })
     }
 
     pub async fn pond_stats(&self) -> Result<(i64, i64)> {
