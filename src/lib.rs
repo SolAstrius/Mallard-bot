@@ -1,5 +1,6 @@
 pub mod adventure;
 pub mod arguments;
+pub mod audio;
 pub mod bot;
 pub mod calc;
 pub mod command;

@@ -206,3 +206,57 @@ pub fn parse_photo_arguments(line: &str) -> Result<PhotoQuoteArguments, Processi
 
     Ok(result)
 }
+
+/// `/krya`, `/spectro` and `/bpm`: the sticker syntax, for sound.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AudioArguments {
+    pub start: Option<f64>,
+    pub end: Option<f64>,
+    pub speed: Option<f64>,
+    /// Semitones.
+    pub pitch: Option<f64>,
+    pub reverse: bool,
+}
+
+pub fn parse_audio_arguments(line: &str) -> Result<AudioArguments, ProcessingError> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"^([sexp])([+-]?\d+(?:\.\d*)?)$").unwrap());
+    let mut out = AudioArguments::default();
+    for word in line.split_whitespace().skip(1) {
+        let unknown = || err_args(format!("\"{word}\" не подходит как аргумент для команды."));
+        let (letter, repeated) = if word == "r" {
+            ("r", std::mem::replace(&mut out.reverse, true))
+        } else {
+            let c = re.captures(word).ok_or_else(unknown)?;
+            let letter = c.get(1).map_or("", |m| m.as_str());
+            if letter != "p" && c[2].starts_with(['+', '-']) {
+                return Err(unknown());
+            }
+            let value: f64 = c[2].parse().map_err(|_| unknown())?;
+            let slot = match letter {
+                "s" => &mut out.start,
+                "e" => &mut out.end,
+                "x" => &mut out.speed,
+                _ => &mut out.pitch,
+            };
+            (letter, slot.replace(value).is_some())
+        };
+        if repeated {
+            return Err(err_args(format!(
+                "Несколько вхождений аргумента '{letter}*', не знаю, что делать :("
+            )));
+        }
+    }
+    if out.end.is_some_and(|e| e <= out.start.unwrap_or(0.0)) {
+        return Err(err_args(
+            "Секунда завершения должна быть строго больше секунды начала.",
+        ));
+    }
+    if out.speed.is_some_and(|x| !(0.1..=10.0).contains(&x)) {
+        return Err(err_args("Скорость бывает от x0.1 до x10."));
+    }
+    if out.pitch.is_some_and(|p| p.abs() > 24.0) {
+        return Err(err_args("Высоту можно сдвинуть от p-24 до p24 полутонов."));
+    }
+    Ok(out)
+}

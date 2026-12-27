@@ -16,6 +16,12 @@ pub enum Command {
     Qva(String),
     #[command(hide)]
     Qwa(String),
+    #[command(description = "звук из ответа, но не так: /krya x0.5 r")]
+    Krya(String),
+    #[command(description = "спектрограмма звука из ответа: /spectro [s5 e20]")]
+    Spectro(String),
+    #[command(description = "темп и тональность трека из ответа")]
+    Bpm(String),
     #[command(description = "конвертировать стикер в формат кастомного эмодзи")]
     Emoji,
     #[command(description = "узнать file_id стикера в ответе")]

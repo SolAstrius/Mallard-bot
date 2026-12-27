@@ -21,6 +21,14 @@ Reply `/keep` to a sticker to add it to the chat's own pack. `/snap` and `/qva` 
 
 ![/qva example gif](media/example.gif)
 
+## Sound
+Reply to a voice message, track, video note or video. The syntax is the one from `/qva`.
+* `/krya s5 e12 x0.5 r` cuts, slows down and reverses. Pitch follows speed; `p<semitones>` sets it separately, so `x2 p0` is faster in the same voice.
+* `/spectro` draws a spectrogram and says where the sound was cut off; `/bpm` names tempo and key.
+
+## Without the slash
+`кря` followed by settings does what fits the message you reply to: `кря x0.5 r` changes a voice message, `кря s5 e7 r` makes a sticker from a video, `кря b1` one from a picture. It also stands in for the slash of any command: `кря roll 2d6`. A plain «кря» is still answered with a quack.
+
 ## Replies
 * `/teach word → reply` teaches the chat a reply; `/teach 1/5 word → reply` answers one time in five. Reply to a sticker or voice message with `/teach word` to answer with it. `/forget word` undoes it.
 * Built-in replies live in [content/triggers.toml](content/triggers.toml). Each has a `rate` (`rate = 40` answers one message in 40) and can be limited to hours and weekdays.

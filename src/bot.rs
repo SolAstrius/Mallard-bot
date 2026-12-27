@@ -12,7 +12,10 @@ use teloxide::types::{
 };
 use tokio::sync::Mutex;
 
-use crate::arguments::{parse_photo_arguments, parse_video_arguments, PhotoQuoteArguments};
+use crate::arguments::{
+    parse_audio_arguments, parse_photo_arguments, parse_video_arguments, PhotoQuoteArguments,
+};
+use crate::audio;
 pub use crate::command::Command;
 use crate::content::random_emoji;
 use crate::exceptions::{ProcessingError, ProcessingErrorKind};
@@ -259,7 +262,7 @@ const HELP_FILE: &str = "/file, /binwalk, /exif — анализ файла из
 * /file — magic-bytes MIME, размер, sha256, формат, краткая сводка binwalk (если что-то вложено).\n\
 * /binwalk — полный binwalk-скан, все сигнатуры со смещениями.\n\
 * /exif — все EXIF-поля файла (GPS, серийники камеры, время съёмки и т.п.).\n\
-Лимит Telegram — 20 МБ на скачивание; больше — не получится.\n\
+Если файл слишком большой, кряква так и скажет.\n\
 Сканирование чисто in-memory: ничего никуда не извлекается.\n\
 кря-кря.";
 
@@ -319,6 +322,17 @@ const HELP_KEEP: &str = "/keep — пак стикеров этого чата.\
 Пак и его название видны всем, у кого есть ссылка.\n\
 кря-кря.";
 
+const HELP_SOUND: &str = "/krya — звук, но не так. В ответ на голосовое, трек, кружок или видео.\n\
+* s<сек> и e<сек> — вырезать кусок: s5 e12\n\
+* x<скорость> — x2 быстрее и выше, x0.5 медленнее и ниже, как плёнка\n\
+* p<полутоны> — высота отдельно от скорости: p5, p-7. x2 p0 — быстрее, но голос прежний\n\
+* r — задом наперёд\n\
+* например /krya s5 e12 x0.5 r\n\
+/spectro — спектрограмма, /bpm — темп и тональность. Им тоже можно дать s и e.\n\
+Можно без слеша: ответьте «кря x0.5 r». На голосовое и трек вернётся звук, на видео — стикер, как от /qva, на картинку — как от /snap. Так же работают остальные команды: «кря roll 2d6», «кря bpm».\n\
+Просто «кря» — это просто кря. /feature util.krya off — выключить команды без слеша.\n\
+кря-кря.";
+
 fn help_for(query: &str) -> String {
     let q = query.trim().trim_start_matches('/').to_ascii_lowercase();
     match q.as_str() {
@@ -326,6 +340,7 @@ fn help_for(query: &str) -> String {
         "snap" => HELP_SNAP.to_string(),
         "qva" | "qwa" => HELP_QVA.to_string(),
         "emoji" => HELP_EMOJI.to_string(),
+        "krya" | "кря" | "spectro" | "bpm" => HELP_SOUND.to_string(),
         "id" => HELP_ID.to_string(),
         "voice" => HELP_VOICE.to_string(),
         "import" => HELP_IMPORT.to_string(),
@@ -468,7 +483,7 @@ pub(crate) async fn download_file(bot: &Bot, file_id: FileId) -> anyhow::Result<
 async fn handle_text(
     bot: Bot,
     msg: Message,
-    _mallard: SharedMallard,
+    mallard: SharedMallard,
     config: BotConfig,
 ) -> anyhow::Result<()> {
     track_membership(&msg, &config).await;
@@ -476,6 +491,11 @@ async fn handle_text(
     let own = |b: &teloxide::types::User| b.username.as_deref() == Some(&config.bot_username);
     if msg.via_bot.as_ref().is_some_and(own) && msg.reply_markup().is_some() {
         return Ok(());
+    }
+    if let Some(cmd) = slashless(&msg, &config.bot_username) {
+        if is_feature_enabled(&config, msg.chat.id, "util.krya").await {
+            return handle_command(bot, msg, cmd, config, mallard).await;
+        }
     }
     ambient_fenced(
         &bot,
@@ -705,6 +725,70 @@ async fn handle_music_link(
 // Ambient pipeline now lives in `crate::triggers::scan`. The legacy
 // `pick_ambient_response` / `utf16_offset` helpers moved into the engine.
 
+/// What `кря …` applies to, going by the replied-to message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Subject {
+    Sound,
+    Moving,
+    Still,
+}
+
+fn subject(reply: &Message) -> Option<Subject> {
+    let MessageKind::Common(c) = &reply.kind else {
+        return None;
+    };
+    Some(match &c.media_kind {
+        MediaKind::Voice(_) | MediaKind::Audio(_) => Subject::Sound,
+        MediaKind::Video(_) | MediaKind::VideoNote(_) | MediaKind::Animation(_) => Subject::Moving,
+        MediaKind::Sticker(s) if s.sticker.is_video() => Subject::Moving,
+        MediaKind::Sticker(_) | MediaKind::Photo(_) => Subject::Still,
+        MediaKind::Document(d) => {
+            let kind = d.document.mime_type.as_ref()?.type_().as_str().to_string();
+            match kind.as_str() {
+                "audio" => Subject::Sound,
+                "video" => Subject::Moving,
+                "image" => Subject::Still,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    })
+}
+
+fn slashless(msg: &Message, bot_username: &str) -> Option<Command> {
+    let text = msg.text().or_else(|| msg.caption())?;
+    let subject = msg.reply_to_message().and_then(subject);
+    read_krya(text, subject, bot_username)
+}
+
+/// `кря <command> …` is that command; `кря <settings>` in reply to media is
+/// whichever command those settings belong to. Anything else is just a quack.
+fn read_krya(text: &str, subject: Option<Subject>, bot_username: &str) -> Option<Command> {
+    use teloxide::utils::command::BotCommands;
+    let (word, rest) = text.trim().split_once(char::is_whitespace)?;
+    if word.to_lowercase() != "кря" {
+        return None;
+    }
+    let rest = rest.trim();
+    if rest.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        if let Ok(cmd) = Command::parse(&format!("/{rest}"), bot_username) {
+            return Some(cmd);
+        }
+    }
+    let line = format!("/ {rest}");
+    let sound = || parse_audio_arguments(&line).is_ok();
+    let args = rest.to_string();
+    match subject? {
+        Subject::Sound => sound().then_some(Command::Krya(args)),
+        Subject::Moving if parse_video_arguments(&line).is_ok() => Some(Command::Qva(args)),
+        // `p` only means something for sound.
+        Subject::Moving => sound().then_some(Command::Krya(args)),
+        Subject::Still => parse_photo_arguments(&line)
+            .is_ok()
+            .then_some(Command::Snap(args)),
+    }
+}
+
 /// Send a command's text answer as a reply, within Telegram's size limit.
 async fn answer(bot: &Bot, msg: &Message, body: anyhow::Result<String>) -> anyhow::Result<()> {
     bot.send_message(msg.chat.id, truncate_chars(&body?, 4000))
@@ -725,6 +809,9 @@ async fn handle_command(
         Command::Help(r) => format!("help {r}").trim().to_string(),
         Command::Id => "id".to_string(),
         Command::Emoji => "emoji".to_string(),
+        Command::Krya(r) => format!("krya {r}").trim().to_string(),
+        Command::Spectro(r) => format!("spectro {r}").trim().to_string(),
+        Command::Bpm(r) => format!("bpm {r}").trim().to_string(),
         Command::Snap(r) => format!("snap {r}").trim().to_string(),
         Command::Qva(r) => format!("qva {r}").trim().to_string(),
         Command::Qwa(r) => format!("qwa {r}").trim().to_string(),
@@ -779,6 +866,9 @@ async fn handle_command(
         }
         Command::Id => handle_id(&bot, &msg).await,
         Command::Emoji => handle_emoji(&bot, &msg, &config).await,
+        Command::Krya(rest) => handle_sound(&bot, &msg, &rest, &config, Sound::Change).await,
+        Command::Spectro(rest) => handle_sound(&bot, &msg, &rest, &config, Sound::Picture).await,
+        Command::Bpm(rest) => handle_sound(&bot, &msg, &rest, &config, Sound::Tempo).await,
         Command::Snap(rest) => handle_snap(&bot, &msg, &rest, &config).await,
         Command::Qva(rest) | Command::Qwa(rest) => handle_qva(&bot, &msg, &rest, &config).await,
         Command::Voice(rest) => handle_voice(&bot, &msg, &rest, &config).await,
@@ -919,6 +1009,118 @@ async fn handle_emoji(bot: &Bot, msg: &Message, _config: &BotConfig) -> anyhow::
     )
     .reply_parameters(reply_params(msg))
     .await?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sound {
+    Change,
+    Picture,
+    Tempo,
+}
+
+impl Sound {
+    fn flag(self) -> &'static str {
+        match self {
+            Self::Change => "sound.krya",
+            Self::Picture => "sound.spectro",
+            Self::Tempo => "sound.bpm",
+        }
+    }
+}
+
+async fn handle_sound(
+    bot: &Bot,
+    msg: &Message,
+    rest: &str,
+    config: &BotConfig,
+    mode: Sound,
+) -> anyhow::Result<()> {
+    const MAX_BYTES: u32 = 50 * 1024 * 1024;
+    if !is_feature_enabled(config, msg.chat.id, mode.flag()).await {
+        return Ok(());
+    }
+    let args = parse_audio_arguments(&format!("/ {rest}"))?;
+    let reply = msg.reply_to_message();
+    let Some((file_id, _, size)) = reply.and_then(extract_attachment) else {
+        return answer(bot, msg, Ok(HELP_SOUND.to_string())).await;
+    };
+    if size > MAX_BYTES.min(config.download_max_bytes) {
+        return Err(ProcessingError::of(ProcessingErrorKind::FileTooLarge).into());
+    }
+    if mode == Sound::Change && args == Default::default() {
+        return answer(bot, msg, Ok(HELP_SOUND.to_string())).await;
+    }
+    let track = reply.and_then(|r| match &r.kind {
+        MessageKind::Common(c) => match &c.media_kind {
+            MediaKind::Audio(a) => Some(&a.audio),
+            _ => None,
+        },
+        _ => None,
+    });
+    let bytes = download_file(bot, file_id).await?;
+    match mode {
+        Sound::Change => {
+            let output = match track {
+                Some(_) => audio::Output::Music,
+                None => audio::Output::Voice,
+            };
+            let file = InputFile::memory(audio::change(&bytes, &args, output).await?);
+            if let Some(track) = track {
+                let title = track.title.as_deref().or(track.file_name.as_deref());
+                let title = format!("{} ({rest})", title.unwrap_or("трек"));
+                let send = bot
+                    .send_audio(msg.chat.id, file.file_name("krya.mp3"))
+                    .title(title)
+                    .reply_parameters(reply_params(msg));
+                match &track.performer {
+                    Some(who) => send.performer(who.clone()).await?,
+                    None => send.await?,
+                };
+            } else {
+                bot.send_voice(msg.chat.id, file.file_name("krya.ogg"))
+                    .reply_parameters(reply_params(msg))
+                    .await?;
+            }
+        }
+        Sound::Picture => {
+            let png = audio::spectrogram(&bytes, &args).await?;
+            let samples = audio::decode(&bytes, &args, audio::FULL_RATE).await?;
+            let cutoff = tokio::task::spawn_blocking(move || audio::cutoff(&samples)).await?;
+            let send = bot
+                .send_photo(
+                    msg.chat.id,
+                    InputFile::memory(png).file_name("spectrogram.png"),
+                )
+                .reply_parameters(reply_params(msg));
+            match cutoff {
+                Some(hz) => {
+                    let text = format!("Выше {:.1} кГц ничего нет.", hz / 1000.0);
+                    send.caption(text).await?
+                }
+                None => send.await?,
+            };
+        }
+        Sound::Tempo => {
+            let samples = audio::decode(&bytes, &args, audio::ANALYSIS_RATE).await?;
+            let (bpm, key) =
+                tokio::task::spawn_blocking(move || (audio::bpm(&samples), audio::key(&samples)))
+                    .await?;
+            let bpm = match bpm {
+                Some(b) => match audio::other_bpm(b) {
+                    Some(other) => format!("Темп: {b:.0} (или {other:.0})"),
+                    None => format!("Темп: {b:.0}"),
+                },
+                None => "Темпа не слышно.".to_string(),
+            };
+            let key = match key {
+                Some(k) if k.sure => format!("Тональность: {k}"),
+                Some(k) => format!("Тональность: похоже на {k}"),
+                None => "Тональности не слышно.".to_string(),
+            };
+            answer(bot, msg, Ok(format!("{bpm}\n{key}"))).await?;
+        }
+    }
     Ok(())
 }
 
@@ -4566,6 +4768,39 @@ async fn handle_sym(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn krya_is_a_command_only_with_valid_settings() {
+        use Subject::{Moving, Sound, Still};
+        let read = |text: &str, subject| match read_krya(text, subject, "bot") {
+            Some(Command::Krya(a)) => format!("krya {a}"),
+            Some(Command::Qva(a)) => format!("qva {a}"),
+            Some(Command::Snap(a)) => format!("snap {a}"),
+            Some(Command::Roll(a)) => format!("roll {a}"),
+            Some(Command::Bpm(a)) => format!("bpm {a}"),
+            Some(_) => "other".to_string(),
+            None => "quack".to_string(),
+        };
+        assert_eq!(read("кря x0.5 r", Some(Sound)), "krya x0.5 r");
+        assert_eq!(read("Кря  s5 e7 r", Some(Moving)), "qva s5 e7 r");
+        assert_eq!(read("кря p-5", Some(Moving)), "krya p-5");
+        assert_eq!(read("кря b1", Some(Still)), "snap b1");
+        assert_eq!(read("кря roll 2d6", None), "roll 2d6");
+        assert_eq!(read("кря bpm s30", Some(Sound)), "bpm s30");
+        for chat in [
+            "кря",
+            "кря ",
+            "кря-кря",
+            "кря, x2",
+            "кря смешно",
+            "кря x2 ага",
+            "ква x2",
+        ] {
+            assert_eq!(read(chat, Some(Sound)), "quack", "{chat}");
+        }
+        assert_eq!(read("кря x2", None), "quack");
+        assert_eq!(read("кря x2", Some(Still)), "quack");
+    }
 
     #[test]
     fn trigger_test_arguments() {

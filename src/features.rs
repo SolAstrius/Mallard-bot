@@ -107,6 +107,11 @@ pub const FEATURES: &[FeatureDef] = &[
     FeatureDef { path: "util.calc",      default: "on",  ty: TypeSpec::Bool },
     FeatureDef { path: "util.sym",       default: "on",  ty: TypeSpec::Bool },
     FeatureDef { path: "util.plot",      default: "on",  ty: TypeSpec::Bool },
+    FeatureDef { path: "sound.krya",     default: "on",  ty: TypeSpec::Bool },
+    FeatureDef { path: "sound.spectro",  default: "on",  ty: TypeSpec::Bool },
+    FeatureDef { path: "sound.bpm",      default: "on",  ty: TypeSpec::Bool },
+    // «кря x2» works like a slash command.
+    FeatureDef { path: "util.krya",      default: "on",  ty: TypeSpec::Bool },
     FeatureDef { path: "util.theme.dark", default: "off", ty: TypeSpec::Bool },
 
     // ---- ambient: typst/latex/math auto-render ----
